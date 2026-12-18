@@ -17,8 +17,15 @@ use eframe::egui::{
 };
 
 use crate::adb;
-use crate::config::RakitConfig;
+use crate::config::{Lang, RakitConfig};
 use crate::device::{select_device, Device};
+
+fn t(lang: Lang, id: &'static str, en: &'static str) -> &'static str {
+    match lang {
+        Lang::Id => id,
+        Lang::En => en,
+    }
+}
 
 const MAX_LOG_LINES: usize = 4000;
 
@@ -135,6 +142,7 @@ struct RakitApp {
     rx: Receiver<BgMsg>,
 
     tab: Tab,
+    lang: Lang,
     selected_serial: Option<String>,
     show_cli_preview: bool,
     copied_until: Option<Instant>,
@@ -198,6 +206,7 @@ impl RakitApp {
             tx,
             rx,
             tab: Tab::Devices,
+            lang: cfg.lang,
             selected_serial: None,
             show_cli_preview: cfg.show_cli_preview,
             copied_until: None,
@@ -356,6 +365,7 @@ impl RakitApp {
 
     fn save_config(&self) {
         let cfg = RakitConfig {
+            lang: self.lang,
             custom_adb_path: self
                 .custom_adb_path
                 .as_ref()
@@ -899,10 +909,11 @@ impl eframe::App for RakitApp {
                     ui.add_space(28.0);
                     ui.label(RichText::new("--serial").monospace().size(12.0).color(TEXT_MUTED));
 
+                    let auto_lbl = t(self.lang, "Auto (tanpa --serial)", "Auto (no --serial)");
                     let selected_label = self
                         .selected_serial
                         .as_deref()
-                        .unwrap_or("Auto (tanpa --serial)")
+                        .unwrap_or(auto_lbl)
                         .to_string();
                     egui::ComboBox::from_id_salt("serial_picker")
                         .width(240.0)
@@ -911,7 +922,7 @@ impl eframe::App for RakitApp {
                             if ui
                                 .selectable_label(
                                     self.selected_serial.is_none(),
-                                    RichText::new("Auto (tanpa --serial)").monospace(),
+                                    RichText::new(auto_lbl).monospace(),
                                 )
                                 .clicked()
                             {
@@ -935,14 +946,29 @@ impl eframe::App for RakitApp {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let (dot_color, adb_text) = match (&self.doctor.adb_path, &self.doctor.adb_version_short) {
                             (Some(_), Some(v)) => (GREEN, format!("adb {}", v)),
-                            (Some(_), None) => (AMBER, "adb ditemukan".to_string()),
-                            (None, _) => (RED, "adb tidak ada".to_string()),
+                            (Some(_), None) => (AMBER, t(self.lang, "adb ditemukan", "adb found").to_string()),
+                            (None, _) => (RED, t(self.lang, "adb tidak ada", "adb missing").to_string()),
                         };
                         ui.label(RichText::new(adb_text).monospace().size(12.0).color(TEXT_MUTED));
                         ui.label(RichText::new("●").size(9.0).color(dot_color));
                         ui.add_space(10.0);
+                        let lang_lbl = match self.lang {
+                            Lang::Id => "ID",
+                            Lang::En => "EN",
+                        };
                         if ui
-                            .button(RichText::new("Perintah Ctrl+K").size(12.0))
+                            .button(RichText::new(lang_lbl).monospace().size(11.5))
+                            .on_hover_text(t(self.lang, "Ganti bahasa (ID / EN)", "Switch language (ID / EN)"))
+                            .clicked()
+                        {
+                            self.lang = match self.lang {
+                                Lang::Id => Lang::En,
+                                Lang::En => Lang::Id,
+                            };
+                            self.save_config();
+                        }
+                        if ui
+                            .button(RichText::new(t(self.lang, "Perintah Ctrl+K", "Commands Ctrl+K")).size(12.0))
                             .clicked()
                         {
                             self.show_palette = true;
@@ -970,7 +996,11 @@ impl eframe::App for RakitApp {
                             .copied_until
                             .map(|t| t > Instant::now())
                             .unwrap_or(false);
-                        let copy_lbl = if copied { "Tersalin ✓" } else { "Salin" };
+                        let copy_lbl = if copied {
+                            t(self.lang, "Tersalin ✓", "Copied ✓")
+                        } else {
+                            t(self.lang, "Salin", "Copy")
+                        };
                         if ui
                             .add(egui::Button::new(RichText::new(copy_lbl).size(11.5).color(TEXT_MUTED)).frame(false))
                             .clicked()
@@ -1002,9 +1032,9 @@ impl eframe::App for RakitApp {
             )
             .show(ctx, |ui| {
                 let nav = [
-                    (Tab::Devices, "Perangkat", Some(self.devices.len())),
-                    (Tab::Install, "Pasang APK", None),
-                    (Tab::Apps, "Aplikasi", None),
+                    (Tab::Devices, t(self.lang, "Perangkat", "Devices"), Some(self.devices.len())),
+                    (Tab::Install, t(self.lang, "Pasang APK", "Install APK"), None),
+                    (Tab::Apps, t(self.lang, "Aplikasi", "Apps"), None),
                     (Tab::Logcat, "Logcat", None),
                     (Tab::Doctor, "Doctor", None),
                 ];
@@ -1095,11 +1125,11 @@ impl RakitApp {
     fn ui_devices(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.label(RichText::new("Perangkat").strong().size(17.0).color(TEXT_PRI));
+                ui.label(RichText::new(t(self.lang, "Perangkat", "Devices")).strong().size(17.0).color(TEXT_PRI));
                 ui.label(RichText::new("adb devices -l").monospace().size(12.0).color(TEXT_MUTED));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Muat ulang").clicked() {
+                if ui.button(t(self.lang, "Muat ulang", "Refresh")).clicked() {
                     self.refresh_devices();
                 }
             });
@@ -1121,8 +1151,12 @@ impl RakitApp {
                 AMBER_BG,
                 AMBER_BORDER,
                 AMBER,
-                "[kosong]",
-                "Tidak ada perangkat terdeteksi. Nyalakan emulator atau periksa kabel USB dan USB debugging.",
+                t(self.lang, "[kosong]", "[empty]"),
+                t(
+                    self.lang,
+                    "Tidak ada perangkat terdeteksi. Nyalakan emulator atau periksa kabel USB dan USB debugging.",
+                    "No devices detected. Start an emulator or check your USB cable and USB debugging settings.",
+                ),
             );
             ui.add_space(12.0);
         } else if self.devices.len() > 1 && self.selected_serial.is_none() {
@@ -1131,8 +1165,12 @@ impl RakitApp {
                 AMBER_BG,
                 AMBER_BORDER,
                 AMBER,
-                "[perlu --serial]",
-                "Lebih dari 1 perangkat terhubung tanpa --serial. Rakit menolak memilih otomatis. Pilih salah satu perangkat di bawah.",
+                t(self.lang, "[perlu --serial]", "[needs --serial]"),
+                t(
+                    self.lang,
+                    "Lebih dari 1 perangkat terhubung tanpa --serial. Rakit menolak memilih otomatis. Pilih salah satu perangkat di bawah.",
+                    "More than 1 device connected without --serial. Rakit refuses to auto-select. Pick one device below.",
+                ),
             );
             ui.add_space(12.0);
         }
@@ -1164,7 +1202,7 @@ impl RakitApp {
                             cols[2].label(RichText::new("MODEL").monospace().size(11.0).color(TEXT_MUTED));
                             cols[3].horizontal(|ui| {
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(RichText::new("AKSI").monospace().size(11.0).color(TEXT_MUTED));
+                                    ui.label(RichText::new(t(self.lang, "AKSI", "ACTIONS")).monospace().size(11.0).color(TEXT_MUTED));
                                 });
                             });
                         });
@@ -1218,7 +1256,11 @@ impl RakitApp {
                                         if ui.button("Logcat").clicked() {
                                             open_logcat_serial = Some(d.serial.clone());
                                         }
-                                        let pakai_lbl = if is_selected { "Dipakai ✓" } else { "Pakai" };
+                                        let pakai_lbl = if is_selected {
+                                            t(self.lang, "Dipakai ✓", "Active ✓")
+                                        } else {
+                                            t(self.lang, "Pakai", "Use")
+                                        };
                                         if ui.button(pakai_lbl).clicked() {
                                             pick_serial = Some(d.serial.clone());
                                         }
@@ -1329,7 +1371,7 @@ impl RakitApp {
     }
 
     fn ui_install(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Pasang APK").strong().size(17.0).color(TEXT_PRI));
+        ui.label(RichText::new(t(self.lang, "Pasang APK", "Install APK")).strong().size(17.0).color(TEXT_PRI));
         ui.label(
             RichText::new("adb -s <SERIAL> install -r <FILE>")
                 .monospace()
@@ -1352,20 +1394,24 @@ impl RakitApp {
                 });
             }
             Err(e) => {
-                banner(ui, AMBER_BG, AMBER_BORDER, AMBER, "[perangkat]", &e.to_string());
+                banner(ui, AMBER_BG, AMBER_BORDER, AMBER, t(self.lang, "[perangkat]", "[device]"), &e.to_string());
             }
         }
 
         ui.add_space(14.0);
-        ui.label(RichText::new("Berkas APK lokal").size(12.5).color(TEXT_MUTED));
+        ui.label(RichText::new(t(self.lang, "Berkas APK lokal", "Local APK file")).size(12.5).color(TEXT_MUTED));
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             let edit = TextEdit::singleline(&mut self.apk_path)
-                .hint_text("Contoh: app\\build\\outputs\\apk\\debug\\app-debug.apk")
+                .hint_text(t(
+                    self.lang,
+                    "Contoh: app\\build\\outputs\\apk\\debug\\app-debug.apk",
+                    "Example: app\\build\\outputs\\apk\\debug\\app-debug.apk",
+                ))
                 .font(FontId::monospace(12.5))
                 .desired_width(ui.available_width() - 120.0);
             ui.add(edit);
-            if ui.button("Pilih APK...").clicked() {
+            if ui.button(t(self.lang, "Pilih APK...", "Choose APK...")).clicked() {
                 if let Some(file) = rfd::FileDialog::new()
                     .add_filter("Android APK", &["apk"])
                     .pick_file()
@@ -1377,29 +1423,37 @@ impl RakitApp {
 
         ui.add_space(10.0);
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut self.apk_allow_downgrade, "Izinkan downgrade (-d)");
+            ui.checkbox(&mut self.apk_allow_downgrade, t(self.lang, "Izinkan downgrade (-d)", "Allow downgrade (-d)"));
             ui.checkbox(
                 &mut self.apk_grant_permissions,
-                "Berikan semua izin runtime (-g)",
+                t(self.lang, "Berikan semua izin runtime (-g)", "Grant all runtime permissions (-g)"),
             );
         });
 
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            let btn_text = if self.installing { "Memasang..." } else { "Pasang APK (-r)" };
+            let btn_text = if self.installing {
+                t(self.lang, "Memasang...", "Installing...")
+            } else {
+                t(self.lang, "Pasang APK (-r)", "Install APK (-r)")
+            };
             if ui.add_enabled(!self.installing, egui::Button::new(btn_text)).clicked() {
                 self.start_install();
             }
             ui.label(
-                RichText::new("Mendukung drag & drop file .apk ke jendela ini. Data aplikasi dipertahankan.")
-                    .size(12.0)
-                    .color(TEXT_MUTED),
+                RichText::new(t(
+                    self.lang,
+                    "Mendukung drag & drop file .apk ke jendela ini. Data aplikasi dipertahankan.",
+                    "Supports .apk drag & drop onto this window. Existing app data is preserved.",
+                ))
+                .size(12.0)
+                .color(TEXT_MUTED),
             );
         });
 
         if !self.apk_history.is_empty() {
             ui.add_space(12.0);
-            ui.label(RichText::new("APK Terakhir:").size(12.0).color(TEXT_MUTED));
+            ui.label(RichText::new(t(self.lang, "APK Terakhir:", "Recent APKs:")).size(12.0).color(TEXT_MUTED));
             ui.add_space(4.0);
             let history = self.apk_history.clone();
             for item in history {
@@ -1427,7 +1481,7 @@ impl RakitApp {
     fn ui_apps(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.label(RichText::new("Aplikasi Terpasang").strong().size(17.0).color(TEXT_PRI));
+                ui.label(RichText::new(t(self.lang, "Aplikasi Terpasang", "Installed Apps")).strong().size(17.0).color(TEXT_PRI));
                 ui.label(
                     RichText::new("adb -s <SERIAL> shell pm list packages")
                         .monospace()
@@ -1436,7 +1490,11 @@ impl RakitApp {
                 );
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let btn_lbl = if self.apps_loading { "Memuat..." } else { "Muat ulang" };
+                let btn_lbl = if self.apps_loading {
+                    t(self.lang, "Memuat...", "Loading...")
+                } else {
+                    t(self.lang, "Muat ulang", "Refresh")
+                };
                 if ui.add_enabled(!self.apps_loading, egui::Button::new(btn_lbl)).clicked() {
                     self.refresh_apps();
                 }
@@ -1447,19 +1505,19 @@ impl RakitApp {
         ui.add_space(10.0);
 
         if let Err(e) = select_device(&self.devices, self.selected_serial.as_deref(), "apps") {
-            banner(ui, AMBER_BG, AMBER_BORDER, AMBER, "[perangkat]", &e.to_string());
+            banner(ui, AMBER_BG, AMBER_BORDER, AMBER, t(self.lang, "[perangkat]", "[device]"), &e.to_string());
             return;
         }
 
         ui.horizontal_wrapped(|ui| {
             ui.add(
                 TextEdit::singleline(&mut self.apps_filter)
-                    .hint_text("Cari package (contoh: com.example)...")
+                    .hint_text(t(self.lang, "Cari package (contoh: com.example)...", "Search package (e.g. com.example)..."))
                     .font(FontId::monospace(12.5))
                     .desired_width(280.0),
             );
             if ui
-                .checkbox(&mut self.apps_third_party_only, "Hanya aplikasi pengguna (-3)")
+                .checkbox(&mut self.apps_third_party_only, t(self.lang, "Hanya aplikasi pengguna (-3)", "User apps only (-3)"))
                 .changed()
             {
                 self.refresh_apps();
@@ -1510,11 +1568,11 @@ impl RakitApp {
                         ui.set_min_width(avail.x);
                         if filtered.is_empty() {
                             let msg = if self.apps_loading {
-                                "Memuat daftar paket..."
+                                t(self.lang, "Memuat daftar paket...", "Loading package list...")
                             } else if self.apps.is_empty() {
-                                "Belum ada daftar aplikasi. Klik 'Muat ulang'."
+                                t(self.lang, "Belum ada daftar aplikasi. Klik 'Muat ulang'.", "No apps loaded yet. Click 'Refresh'.")
                             } else {
-                                "Tidak ada package yang cocok dengan filter."
+                                t(self.lang, "Tidak ada package yang cocok dengan filter.", "No packages match the filter.")
                             };
                             ui.label(RichText::new(msg).monospace().size(12.0).color(TEXT_MUTED));
                         } else {
@@ -1529,11 +1587,11 @@ impl RakitApp {
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         let is_confirming = self.confirm_uninstall.as_deref() == Some(pkg.as_str());
                                         if is_confirming {
-                                            if ui.button("Batal").clicked() {
+                                            if ui.button(t(self.lang, "Batal", "Cancel")).clicked() {
                                                 self.confirm_uninstall = None;
                                             }
                                             if ui
-                                                .button(RichText::new("Yakin Hapus?").color(RED))
+                                                .button(RichText::new(t(self.lang, "Yakin Hapus?", "Confirm?")).color(RED))
                                                 .clicked()
                                             {
                                                 pending_action = Some((AppAction::Uninstall, pkg.clone()));
@@ -1549,7 +1607,7 @@ impl RakitApp {
                                             if ui.button("Stop").clicked() {
                                                 pending_action = Some((AppAction::ForceStop, pkg.clone()));
                                             }
-                                            if ui.button("Buka").clicked() {
+                                            if ui.button(t(self.lang, "Buka", "Launch")).clicked() {
                                                 pending_action = Some((AppAction::Launch, pkg.clone()));
                                             }
                                             if ui.button("Logcat").clicked() {
@@ -1585,10 +1643,10 @@ impl RakitApp {
                 );
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Bersihkan").clicked() {
+                if ui.button(t(self.lang, "Bersihkan", "Clear")).clicked() {
                     self.log_lines.clear();
                 }
-                if ui.button("Simpan...").clicked() {
+                if ui.button(t(self.lang, "Simpan...", "Save...")).clicked() {
                     let filtered_text: String = self
                         .log_lines
                         .iter()
@@ -1610,7 +1668,11 @@ impl RakitApp {
                     .log_copied_until
                     .map(|t| t > Instant::now())
                     .unwrap_or(false);
-                let copy_lbl = if copied { "Tersalin ✓" } else { "Salin" };
+                let copy_lbl = if copied {
+                    t(self.lang, "Tersalin ✓", "Copied ✓")
+                } else {
+                    t(self.lang, "Salin", "Copy")
+                };
                 if ui.button(copy_lbl).clicked() {
                     let filtered_text: String = self
                         .log_lines
@@ -1639,17 +1701,17 @@ impl RakitApp {
                     .desired_width(240.0),
             );
             if self.log_running {
-                if ui.button("Hentikan").clicked() {
+                if ui.button(t(self.lang, "Hentikan", "Stop")).clicked() {
                     self.stop_logs();
                 }
-            } else if ui.button("Mulai Logcat").clicked() {
+            } else if ui.button(t(self.lang, "Mulai Logcat", "Start Logcat")).clicked() {
                 self.start_logs();
             }
 
             ui.add_space(10.0);
             ui.add(
                 TextEdit::singleline(&mut self.log_search)
-                    .hint_text("Filter teks log...")
+                    .hint_text(t(self.lang, "Filter teks log...", "Filter log text..."))
                     .font(FontId::monospace(12.0))
                     .desired_width(180.0),
             );
@@ -1705,9 +1767,17 @@ impl RakitApp {
                         }
                         if shown == 0 {
                             let hint = if self.log_lines.is_empty() {
-                                "Belum ada output logcat. Isi application-id (atau pilih dari tab Aplikasi) lalu klik 'Mulai Logcat'."
+                                t(
+                                    self.lang,
+                                    "Belum ada output logcat. Isi application-id (atau pilih dari tab Aplikasi) lalu klik 'Mulai Logcat'.",
+                                    "No logcat output yet. Enter an application-id (or pick from the Apps tab) and click 'Start Logcat'.",
+                                )
                             } else {
-                                "Tidak ada baris log yang cocok dengan filter level/pencarian."
+                                t(
+                                    self.lang,
+                                    "Tidak ada baris log yang cocok dengan filter level/pencarian.",
+                                    "No log lines match the active level/search filter.",
+                                )
                             };
                             ui.label(RichText::new(hint).monospace().size(12.0).color(TEXT_MUTED));
                         }
@@ -1720,18 +1790,22 @@ impl RakitApp {
             ui.vertical(|ui| {
                 ui.label(RichText::new("Doctor").strong().size(17.0).color(TEXT_PRI));
                 ui.label(
-                    RichText::new("Pemeriksaan ADB di PATH & koneksi server")
-                        .monospace()
-                        .size(12.0)
-                        .color(TEXT_MUTED),
+                    RichText::new(t(
+                        self.lang,
+                        "Pemeriksaan ADB otomatis & koneksi server",
+                        "Automatic ADB discovery & server connection check",
+                    ))
+                    .monospace()
+                    .size(12.0)
+                    .color(TEXT_MUTED),
                 );
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Jalankan Doctor").clicked() {
+                if ui.button(t(self.lang, "Jalankan Doctor", "Run Doctor")).clicked() {
                     self.refresh_doctor();
                 }
                 let restart_lbl = if self.restarting_server {
-                    "Merestart..."
+                    t(self.lang, "Merestart...", "Restarting...")
                 } else {
                     "Restart ADB Server"
                 };
@@ -1754,32 +1828,33 @@ impl RakitApp {
             .inner_margin(Margin::same(16.0))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                let not_found_lbl = t(self.lang, "Tidak ditemukan", "Not found");
                 let path_str = self
                     .doctor
                     .adb_path
                     .as_ref()
                     .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "Tidak ditemukan di PATH".to_string());
+                    .unwrap_or_else(|| not_found_lbl.to_string());
                 let path_col = if self.doctor.adb_path.is_some() { GREEN } else { RED };
 
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Lokasi ADB   :").monospace().color(TEXT_MUTED));
+                    ui.label(RichText::new(t(self.lang, "Lokasi ADB   :", "ADB Location :")).monospace().color(TEXT_MUTED));
                     ui.label(RichText::new(path_str).monospace().color(path_col));
                 });
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Server ADB   :").monospace().color(TEXT_MUTED));
+                    ui.label(RichText::new(t(self.lang, "Server ADB   :", "ADB Server   :")).monospace().color(TEXT_MUTED));
                     let (st, col) = if self.doctor.server_ok {
-                        ("Terhubung", GREEN)
+                        (t(self.lang, "Terhubung", "Connected"), GREEN)
                     } else {
-                        ("Belum terhubung", RED)
+                        (t(self.lang, "Belum terhubung", "Not connected"), RED)
                     };
                     ui.label(RichText::new(st).monospace().color(col));
                 });
 
                 if !self.doctor.adb_version_lines.is_empty() {
                     ui.add_space(10.0);
-                    ui.label(RichText::new("Versi ADB:").monospace().color(TEXT_MUTED));
+                    ui.label(RichText::new(t(self.lang, "Versi ADB:", "ADB Version:")).monospace().color(TEXT_MUTED));
                     for line in &self.doctor.adb_version_lines {
                         ui.label(RichText::new(format!("  {}", line)).monospace().size(12.0).color(TEXT_PRI));
                     }
@@ -1804,16 +1879,18 @@ impl RakitApp {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(
-                    RichText::new("ADB belum ditemukan otomatis")
+                    RichText::new(t(self.lang, "ADB belum ditemukan otomatis", "ADB not found automatically"))
                         .strong()
                         .size(13.0)
                         .color(TEXT_PRI),
                 );
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new(
+                    RichText::new(t(
+                        self.lang,
                         "Rakit sudah mencari di PATH, ANDROID_HOME/ANDROID_SDK_ROOT, dan folder SDK umum. Unduh Platform-Tools lalu ekstrak, atau pilih file adb secara manual.",
-                    )
+                        "Rakit searched PATH, ANDROID_HOME/ANDROID_SDK_ROOT, and common SDK folders. Download Platform-Tools and extract it, or select the adb binary manually.",
+                    ))
                     .size(12.0)
                     .color(TEXT_MUTED),
                 );
@@ -1825,9 +1902,9 @@ impl RakitApp {
                         ));
                     }
                     let pick_label = if cfg!(windows) {
-                        "Pilih adb.exe..."
+                        t(self.lang, "Pilih adb.exe...", "Select adb.exe...")
                     } else {
-                        "Pilih adb..."
+                        t(self.lang, "Pilih adb...", "Select adb...")
                     };
                     if ui.button(pick_label).clicked() {
                         let mut dialog = rfd::FileDialog::new();
@@ -1842,15 +1919,19 @@ impl RakitApp {
                             self.refresh_devices();
                         }
                     }
-                    if ui.button("Cari Ulang").clicked() {
+                    if ui.button(t(self.lang, "Cari Ulang", "Re-scan")).clicked() {
                         self.refresh_doctor();
                         self.refresh_devices();
                     }
                 });
                 ui.add_space(6.0);
                 ui.hyperlink_to(
-                    RichText::new("Buka halaman resmi Android SDK Platform-Tools")
-                        .size(12.0),
+                    RichText::new(t(
+                        self.lang,
+                        "Buka halaman resmi Android SDK Platform-Tools",
+                        "Open official Android SDK Platform-Tools page",
+                    ))
+                    .size(12.0),
                     adb::PLATFORM_TOOLS_PAGE_URL,
                 );
             });
@@ -1873,7 +1954,7 @@ impl RakitApp {
             .show(ctx, |ui| {
                 let resp = ui.add(
                     TextEdit::singleline(&mut self.palette_query)
-                        .hint_text("Ketik perintah... (Esc untuk tutup)")
+                        .hint_text(t(self.lang, "Ketik perintah... (Esc untuk tutup)", "Type a command... (Esc to close)"))
                         .font(FontId::monospace(13.0))
                         .desired_width(ui.available_width()),
                 );
@@ -1882,12 +1963,12 @@ impl RakitApp {
 
                 let q = self.palette_query.to_ascii_lowercase();
                 let actions = [
-                    ("Perangkat — lihat daftar perangkat", 0),
-                    ("Pasang APK — install -r ke perangkat", 1),
-                    ("Aplikasi — kelola paket terpasang", 2),
-                    ("Logcat — stream log aplikasi", 3),
-                    ("Doctor — cek ADB & server", 4),
-                    ("Muat ulang perangkat (adb devices -l)", 5),
+                    (t(self.lang, "Perangkat — lihat daftar perangkat", "Devices — view connected devices"), 0),
+                    (t(self.lang, "Pasang APK — install -r ke perangkat", "Install APK — install -r to device"), 1),
+                    (t(self.lang, "Aplikasi — kelola paket terpasang", "Apps — manage installed packages"), 2),
+                    (t(self.lang, "Logcat — stream log aplikasi", "Logcat — stream app logs"), 3),
+                    (t(self.lang, "Doctor — cek ADB & server", "Doctor — check ADB & server"), 4),
+                    (t(self.lang, "Muat ulang perangkat (adb devices -l)", "Refresh devices (adb devices -l)"), 5),
                 ];
 
                 for (label, id) in actions {
