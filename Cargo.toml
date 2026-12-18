@@ -1,0 +1,11 @@
+[package]
+name = "rakit"
+version = "0.1.0"
+edition = "2021"
+description = "CLI berbasis Rust untuk membantu developer Android memilih perangkat, memasang APK, dan membaca log aplikasi via ADB."
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+eframe = "0.29"
+rfd = "0.15"
+thiserror = "2"

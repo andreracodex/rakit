@@ -1,0 +1,651 @@
+use std::env;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use crate::device::{parse_devices_output, Device};
+use crate::error::RakitError;
+
+pub const PLATFORM_TOOLS_PAGE_URL: &str =
+    "https://developer.android.com/tools/releases/platform-tools";
+
+pub fn platform_tools_download_url() -> &'static str {
+    if cfg!(windows) {
+        "https://dl.google.com/android/repository/platform-tools-latest-windows.zip"
+    } else if cfg!(target_os = "macos") {
+        "https://dl.google.com/android/repository/platform-tools-latest-darwin.zip"
+    } else {
+        "https://dl.google.com/android/repository/platform-tools-latest-linux.zip"
+    }
+}
+
+fn adb_exe_name() -> &'static str {
+    if cfg!(windows) {
+        "adb.exe"
+    } else {
+        "adb"
+    }
+}
+
+/// Mencari binary `adb` secara otomatis:
+/// 1. Path kustom yang dipilih user (jika ada)
+/// 2. Variabel lingkungan `RAKIT_ADB` / `ADB_PATH`
+/// 3. `PATH` sistem
+/// 4. `ANDROID_HOME` / `ANDROID_SDK_ROOT`
+/// 5. Lokasi instalasi Android SDK / platform-tools umum sesuai OS
+/// 6. Folder di sebelah executable `rakit`
+pub fn find_adb(custom_path: Option<&Path>) -> Result<PathBuf, RakitError> {
+    if let Some(p) = custom_path {
+        if p.is_file() {
+            return Ok(p.to_path_buf());
+        }
+    }
+
+    for var in ["RAKIT_ADB", "ADB_PATH"] {
+        if let Some(val) = env::var_os(var) {
+            let p = PathBuf::from(val);
+            if p.is_file() {
+                return Ok(p);
+            }
+            let nested = p.join(adb_exe_name());
+            if nested.is_file() {
+                return Ok(nested);
+            }
+        }
+    }
+
+    if let Ok(in_path) = find_adb_in_path() {
+        return Ok(in_path);
+    }
+
+    for cand in common_adb_candidates() {
+        if cand.is_file() {
+            return Ok(cand);
+        }
+    }
+
+    Err(RakitError::AdbNotFound)
+}
+
+fn common_adb_candidates() -> Vec<PathBuf> {
+    let exe = adb_exe_name();
+    let mut cands = Vec::new();
+
+    for sdk_var in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
+        if let Some(sdk_dir) = env::var_os(sdk_var) {
+            cands.push(PathBuf::from(sdk_dir).join("platform-tools").join(exe));
+        }
+    }
+
+    if cfg!(windows) {
+        if let Some(local) = env::var_os("LOCALAPPDATA") {
+            cands.push(
+                PathBuf::from(local)
+                    .join("Android")
+                    .join("Sdk")
+                    .join("platform-tools")
+                    .join(exe),
+            );
+        }
+        if let Some(profile) = env::var_os("USERPROFILE") {
+            let p = PathBuf::from(profile);
+            cands.push(
+                p.join("AppData")
+                    .join("Local")
+                    .join("Android")
+                    .join("Sdk")
+                    .join("platform-tools")
+                    .join(exe),
+            );
+            cands.push(
+                p.join("scoop")
+                    .join("apps")
+                    .join("adb")
+                    .join("current")
+                    .join("platform-tools")
+                    .join(exe),
+            );
+            cands.push(p.join("scoop").join("shims").join(exe));
+        }
+        cands.push(PathBuf::from(r"C:\Android\platform-tools").join(exe));
+        cands.push(PathBuf::from(r"C:\Android\Sdk\platform-tools").join(exe));
+        cands.push(PathBuf::from(r"C:\platform-tools").join(exe));
+        cands.push(PathBuf::from(r"C:\Laragon\bin\android\platform-tools").join(exe));
+        cands.push(PathBuf::from(r"C:\ProgramData\chocolatey\bin").join(exe));
+    } else {
+        if let Some(home) = env::var_os("HOME") {
+            let h = PathBuf::from(home);
+            cands.push(
+                h.join("Library")
+                    .join("Android")
+                    .join("sdk")
+                    .join("platform-tools")
+                    .join(exe),
+            );
+            cands.push(
+                h.join("Android")
+                    .join("Sdk")
+                    .join("platform-tools")
+                    .join(exe),
+            );
+        }
+        cands.push(PathBuf::from("/opt/android-sdk/platform-tools").join(exe));
+        cands.push(PathBuf::from("/opt/homebrew/bin").join(exe));
+        cands.push(PathBuf::from("/usr/local/bin").join(exe));
+    }
+
+    if let Ok(curr_exe) = env::current_exe() {
+        if let Some(dir) = curr_exe.parent() {
+            cands.push(dir.join(exe));
+            cands.push(dir.join("platform-tools").join(exe));
+        }
+    }
+
+    cands
+}
+
+/// Mencari binary `adb` di `PATH`.
+pub fn find_adb_in_path() -> Result<PathBuf, RakitError> {
+    let path_var = env::var_os("PATH").ok_or(RakitError::AdbNotFound)?;
+    let exts: Vec<String> = if cfg!(windows) {
+        env::var("PATHEXT")
+            .unwrap_or_else(|_| ".EXE;.BAT;.CMD".to_string())
+            .split(';')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase())
+            .collect()
+    } else {
+        vec![String::new()]
+    };
+
+    for dir in env::split_paths(&path_var) {
+        if cfg!(windows) {
+            let direct = dir.join("adb.exe");
+            if direct.is_file() {
+                return Ok(direct);
+            }
+            for ext in &exts {
+                let cand = dir.join(format!("adb{}", ext));
+                if cand.is_file() {
+                    return Ok(cand);
+                }
+            }
+        } else {
+            let cand = dir.join("adb");
+            if cand.is_file() {
+                return Ok(cand);
+            }
+        }
+    }
+    Err(RakitError::AdbNotFound)
+}
+
+fn run_capture(adb: &Path, args: &[&str], context: &str) -> Result<String, RakitError> {
+    let out = Command::new(adb)
+        .args(args)
+        .output()
+        .map_err(|e| RakitError::AdbExec(format!("adb {}", args.join(" ")), e))?;
+
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    if !out.status.success() {
+        let detail = [stdout.trim(), stderr.trim()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Err(RakitError::AdbCommandFailed {
+            context: context.to_string(),
+            detail: if detail.is_empty() {
+                format!("exit code {:?}", out.status.code())
+            } else {
+                detail
+            },
+        });
+    }
+    Ok(stdout)
+}
+
+pub fn adb_version(adb: &Path) -> Result<String, RakitError> {
+    run_capture(adb, &["version"], "membaca versi ADB")
+}
+
+pub fn check_server_connection(adb: &Path) -> Result<(), RakitError> {
+    run_capture(adb, &["start-server"], "menghubungkan ke server ADB")?;
+    Ok(())
+}
+
+pub fn restart_server(adb: &Path) -> Result<(), RakitError> {
+    let _ = Command::new(adb).arg("kill-server").output();
+    run_capture(adb, &["start-server"], "memulai ulang server ADB")?;
+    Ok(())
+}
+
+pub fn wireless_pair(adb: &Path, addr: &str, code: &str) -> Result<String, RakitError> {
+    let out = run_capture(adb, &["pair", addr, code], &format!("pairing ke {}", addr))?;
+    Ok(out.trim().to_string())
+}
+
+pub fn wireless_connect(adb: &Path, addr: &str) -> Result<String, RakitError> {
+    let out = run_capture(adb, &["connect", addr], &format!("menyambungkan ke {}", addr))?;
+    let trimmed = out.trim().to_string();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("cannot connect") || lower.contains("failed to connect") || lower.contains("unable to connect") {
+        return Err(RakitError::AdbCommandFailed {
+            context: format!("menyambungkan ke {}", addr),
+            detail: trimmed,
+        });
+    }
+    Ok(trimmed)
+}
+
+pub fn wireless_disconnect(adb: &Path, addr: Option<&str>) -> Result<String, RakitError> {
+    let out = match addr {
+        Some(a) => run_capture(adb, &["disconnect", a], &format!("memutus {}", a))?,
+        None => run_capture(adb, &["disconnect"], "memutus semua perangkat wireless")?,
+    };
+    Ok(out.trim().to_string())
+}
+
+pub fn take_screenshot(adb: &Path, serial: &str, dest: &Path) -> Result<(), RakitError> {
+    let out = Command::new(adb)
+        .args(["-s", serial, "exec-out", "screencap", "-p"])
+        .output()
+        .map_err(|e| RakitError::AdbExec("adb exec-out screencap -p".to_string(), e))?;
+
+    if !out.status.success() || out.stdout.is_empty() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(RakitError::AdbCommandFailed {
+            context: format!("mengambil screenshot dari {}", serial),
+            detail: if stderr.is_empty() {
+                "Keluaran screenshot kosong.".to_string()
+            } else {
+                stderr
+            },
+        });
+    }
+
+    std::fs::write(dest, &out.stdout).map_err(|e| RakitError::AdbCommandFailed {
+        context: format!("menyimpan screenshot ke {}", dest.display()),
+        detail: e.to_string(),
+    })?;
+    Ok(())
+}
+
+pub fn list_devices(adb: &Path) -> Result<Vec<Device>, RakitError> {
+    let out = run_capture(adb, &["devices", "-l"], "mengambil daftar perangkat")?;
+    Ok(parse_devices_output(&out))
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct InstallOptions {
+    pub allow_downgrade: bool,
+    pub grant_permissions: bool,
+}
+
+pub fn build_install_args(serial: &str, apk_str: &str, opts: InstallOptions) -> Vec<String> {
+    let mut args = vec![
+        "-s".to_string(),
+        serial.to_string(),
+        "install".to_string(),
+        "-r".to_string(),
+    ];
+    if opts.allow_downgrade {
+        args.push("-d".to_string());
+    }
+    if opts.grant_permissions {
+        args.push("-g".to_string());
+    }
+    args.push(apk_str.to_string());
+    args
+}
+
+pub fn install_apk_with_options(
+    adb: &Path,
+    serial: &str,
+    apk: &Path,
+    opts: InstallOptions,
+) -> Result<String, RakitError> {
+    let apk_str = apk.to_string_lossy();
+    let args = build_install_args(serial, apk_str.as_ref(), opts);
+    let out = Command::new(adb)
+        .args(&args)
+        .output()
+        .map_err(|e| RakitError::AdbExec("adb install".to_string(), e))?;
+
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let trimmed = combined.trim().to_string();
+
+    if !out.status.success() {
+        if is_signature_mismatch(&trimmed) {
+            return Err(RakitError::SignatureMismatch { reason: trimmed });
+        }
+        return Err(RakitError::AdbCommandFailed {
+            context: format!("memasang {} ke {}", apk.display(), serial),
+            detail: if trimmed.is_empty() {
+                format!("exit code {:?}", out.status.code())
+            } else {
+                trimmed
+            },
+        });
+    }
+
+    Ok(trimmed)
+}
+
+pub fn is_signature_mismatch(output: &str) -> bool {
+    let lower = output.to_ascii_lowercase();
+    lower.contains("install_failed_update_incompatible")
+        || lower.contains("signatures do not match")
+        || lower.contains("install_parse_failed_inconsistent_certificates")
+}
+
+pub fn check_logcat_pid_support(adb: &Path, serial: &str) -> Result<(), RakitError> {
+    let pidof_check = Command::new(adb)
+        .args(["-s", serial, "shell", "command -v pidof"])
+        .output()
+        .map_err(|e| RakitError::AdbExec("adb shell command -v pidof".to_string(), e))?;
+    if !pidof_check.status.success() || String::from_utf8_lossy(&pidof_check.stdout).trim().is_empty() {
+        return Err(RakitError::UnsupportedDeviceLogcat {
+            serial: serial.to_string(),
+            detail: "Perintah `pidof` tidak tersedia di perangkat ini.".to_string(),
+        });
+    }
+
+    let help_out = Command::new(adb)
+        .args(["-s", serial, "logcat", "--help"])
+        .output()
+        .map_err(|e| RakitError::AdbExec("adb logcat --help".to_string(), e))?;
+    let help_text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&help_out.stdout),
+        String::from_utf8_lossy(&help_out.stderr)
+    );
+    if !help_text.contains("--pid") {
+        return Err(RakitError::UnsupportedDeviceLogcat {
+            serial: serial.to_string(),
+            detail: "Perangkat tidak mendukung flag `logcat --pid`.".to_string(),
+        });
+    }
+
+    Ok(())
+}
+
+pub fn find_main_pid(adb: &Path, serial: &str, app_id: &str) -> Result<u32, RakitError> {
+    let out = Command::new(adb)
+        .args(["-s", serial, "shell", "pidof", app_id])
+        .output()
+        .map_err(|e| RakitError::AdbExec("adb shell pidof".to_string(), e))?;
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let pid_opt = stdout
+        .split_whitespace()
+        .find_map(|tok| tok.parse::<u32>().ok());
+
+    match pid_opt {
+        Some(pid) if out.status.success() => Ok(pid),
+        _ => Err(RakitError::AppNotRunning {
+            app_id: app_id.to_string(),
+            serial: serial.to_string(),
+        }),
+    }
+}
+
+pub fn stream_logcat(adb: &Path, serial: &str, pid: u32) -> Result<(), RakitError> {
+    let pid_arg = format!("--pid={}", pid);
+    let mut child = Command::new(adb)
+        .args(["-s", serial, "logcat", &pid_arg])
+        .stdin(Stdio::null())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .map_err(|e| RakitError::AdbExec("adb logcat".to_string(), e))?;
+
+    let status = child
+        .wait()
+        .map_err(|e| RakitError::AdbExec("menunggu adb logcat".to_string(), e))?;
+
+    if !status.success() {
+        return Err(RakitError::AdbCommandFailed {
+            context: format!("membaca logcat PID {} di {}", pid, serial),
+            detail: format!("exit code {:?}", status.code()),
+        });
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogLevel {
+    Verbose,
+    Debug,
+    Info,
+    Warn,
+    Error,
+    Fatal,
+}
+
+/// Mendeteksi level logcat dari format `threadtime` (`MM-DD HH:MM:SS.mmm PID TID L Tag: msg`)
+/// atau format `brief` (`L/Tag(PID): msg`).
+pub fn parse_log_level(line: &str) -> Option<LogLevel> {
+    let trimmed = line.trim_start();
+    if trimmed.is_empty() || trimmed.starts_with("---------") {
+        return None;
+    }
+
+    // Format brief: E/Tag(...): ...
+    if let Some(first) = trimmed.as_bytes().first() {
+        if trimmed.as_bytes().get(1) == Some(&b'/') {
+            return match first {
+                b'V' => Some(LogLevel::Verbose),
+                b'D' => Some(LogLevel::Debug),
+                b'I' => Some(LogLevel::Info),
+                b'W' => Some(LogLevel::Warn),
+                b'E' => Some(LogLevel::Error),
+                b'F' | b'A' => Some(LogLevel::Fatal),
+                _ => None,
+            };
+        }
+    }
+
+    // Format threadtime: token ke-5 (index 4) biasanya satu huruf level V/D/I/W/E/F
+    let level_tok = trimmed.split_whitespace().nth(4)?;
+    if level_tok.len() == 1 {
+        return match level_tok.as_bytes()[0] {
+            b'V' => Some(LogLevel::Verbose),
+            b'D' => Some(LogLevel::Debug),
+            b'I' => Some(LogLevel::Info),
+            b'W' => Some(LogLevel::Warn),
+            b'E' => Some(LogLevel::Error),
+            b'F' | b'A' => Some(LogLevel::Fatal),
+            _ => None,
+        };
+    }
+
+    None
+}
+
+pub fn parse_packages_output(output: &str) -> Vec<String> {
+    let mut pkgs: Vec<String> = output
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("package:"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    pkgs.sort();
+    pkgs.dedup();
+    pkgs
+}
+
+pub fn list_packages(
+    adb: &Path,
+    serial: &str,
+    third_party_only: bool,
+) -> Result<Vec<String>, RakitError> {
+    let out = if third_party_only {
+        run_capture(
+            adb,
+            &["-s", serial, "shell", "pm", "list", "packages", "-3"],
+            "mengambil daftar aplikasi pihak ketiga",
+        )?
+    } else {
+        run_capture(
+            adb,
+            &["-s", serial, "shell", "pm", "list", "packages"],
+            "mengambil daftar semua aplikasi",
+        )?
+    };
+    Ok(parse_packages_output(&out))
+}
+
+pub fn launch_app(adb: &Path, serial: &str, app_id: &str) -> Result<(), RakitError> {
+    let out = run_capture(
+        adb,
+        &[
+            "-s",
+            serial,
+            "shell",
+            "monkey",
+            "-p",
+            app_id,
+            "-c",
+            "android.intent.category.LAUNCHER",
+            "1",
+        ],
+        &format!("membuka {}", app_id),
+    )?;
+    if out.contains("No activities found") || out.contains("monkey aborted") {
+        return Err(RakitError::AdbCommandFailed {
+            context: format!("membuka {}", app_id),
+            detail: out.trim().to_string(),
+        });
+    }
+    Ok(())
+}
+
+pub fn force_stop_app(adb: &Path, serial: &str, app_id: &str) -> Result<(), RakitError> {
+    run_capture(
+        adb,
+        &["-s", serial, "shell", "am", "force-stop", app_id],
+        &format!("menghentikan {}", app_id),
+    )?;
+    Ok(())
+}
+
+pub fn clear_app_data(adb: &Path, serial: &str, app_id: &str) -> Result<(), RakitError> {
+    let out = run_capture(
+        adb,
+        &["-s", serial, "shell", "pm", "clear", app_id],
+        &format!("menghapus data {}", app_id),
+    )?;
+    if !out.to_ascii_lowercase().contains("success") {
+        return Err(RakitError::AdbCommandFailed {
+            context: format!("menghapus data {}", app_id),
+            detail: out.trim().to_string(),
+        });
+    }
+    Ok(())
+}
+
+pub fn uninstall_app(adb: &Path, serial: &str, app_id: &str) -> Result<String, RakitError> {
+    let out = run_capture(
+        adb,
+        &["-s", serial, "uninstall", app_id],
+        &format!("menghapus aplikasi {}", app_id),
+    )?;
+    Ok(out.trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        find_adb, is_signature_mismatch, parse_log_level, parse_packages_output,
+        platform_tools_download_url, LogLevel,
+    };
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn detects_signature_mismatch_messages() {
+        assert!(is_signature_mismatch(
+            "adb: failed to install app.apk: Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Package com.example signatures do not match previously installed version; ignoring!]"
+        ));
+        assert!(!is_signature_mismatch(
+            "Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]"
+        ));
+    }
+
+    #[test]
+    fn find_adb_prefers_valid_custom_path() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("rakit_test_adb_{}", nanos));
+        fs::create_dir_all(&dir).unwrap();
+        let fake_adb = dir.join("adb.exe");
+        fs::write(&fake_adb, b"").unwrap();
+
+        let found = find_adb(Some(&fake_adb)).unwrap();
+        assert_eq!(found, fake_adb);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn download_url_points_to_official_google_zip() {
+        let url = platform_tools_download_url();
+        assert!(url.starts_with("https://dl.google.com/android/repository/platform-tools-latest-"));
+        assert!(url.ends_with(".zip"));
+    }
+
+    #[test]
+    fn parse_packages_extracts_and_sorts() {
+        let raw = "\
+package:com.zeta.app
+package:com.alpha.app
+
+package:com.alpha.app
+";
+        assert_eq!(
+            parse_packages_output(raw),
+            vec!["com.alpha.app".to_string(), "com.zeta.app".to_string()]
+        );
+    }
+
+    #[test]
+    fn parse_log_level_supports_threadtime_and_brief() {
+        assert_eq!(
+            parse_log_level("12-18 22:50:01.123  1234  1234 E AndroidRuntime: FATAL"),
+            Some(LogLevel::Error)
+        );
+        assert_eq!(
+            parse_log_level("12-18 22:50:01.123  1234  1234 W ActivityManager: Slow"),
+            Some(LogLevel::Warn)
+        );
+        assert_eq!(
+            parse_log_level("D/MyTag( 1234): hello"),
+            Some(LogLevel::Debug)
+        );
+        assert_eq!(parse_log_level("--------- beginning of main"), None);
+    }
+
+    #[test]
+    fn build_install_args_includes_optional_flags() {
+        let args = super::build_install_args(
+            "emulator-5554",
+            "app.apk",
+            super::InstallOptions {
+                allow_downgrade: true,
+                grant_permissions: true,
+            },
+        );
+        assert_eq!(
+            args,
+            vec!["-s", "emulator-5554", "install", "-r", "-d", "-g", "app.apk"]
+        );
+    }
+}
