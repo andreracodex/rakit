@@ -2,8 +2,16 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Lang {
+    #[default]
+    Id,
+    En,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RakitConfig {
+    pub lang: Lang,
     pub custom_adb_path: Option<String>,
     pub app_id: String,
     pub wireless_addr: String,
@@ -18,6 +26,7 @@ pub struct RakitConfig {
 impl Default for RakitConfig {
     fn default() -> Self {
         Self {
+            lang: Lang::Id,
             custom_adb_path: None,
             app_id: String::new(),
             wireless_addr: String::new(),
@@ -90,6 +99,13 @@ impl RakitConfig {
             let key = key.trim();
             let val = val.trim();
             match key {
+                "lang" => {
+                    cfg.lang = if val.eq_ignore_ascii_case("en") {
+                        Lang::En
+                    } else {
+                        Lang::Id
+                    };
+                }
                 "custom_adb_path" => {
                     if !val.is_empty() {
                         cfg.custom_adb_path = Some(val.to_string());
@@ -116,6 +132,13 @@ impl RakitConfig {
     pub fn serialize(&self) -> String {
         let mut lines = Vec::new();
         lines.push("# Rakit local configuration".to_string());
+        lines.push(format!(
+            "lang={}",
+            match self.lang {
+                Lang::Id => "id",
+                Lang::En => "en",
+            }
+        ));
         if let Some(p) = &self.custom_adb_path {
             lines.push(format!("custom_adb_path={}", sanitize_line(p)));
         }
@@ -139,11 +162,12 @@ fn sanitize_line(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::RakitConfig;
+    use super::{Lang, RakitConfig};
 
     #[test]
     fn roundtrip_preserves_all_fields() {
         let cfg = RakitConfig {
+            lang: Lang::En,
             custom_adb_path: Some(r"C:\Tools\platform-tools\adb.exe".to_string()),
             app_id: "com.example.app".to_string(),
             wireless_addr: "192.168.1.50:5555".to_string(),

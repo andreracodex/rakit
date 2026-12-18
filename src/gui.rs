@@ -1162,8 +1162,10 @@ impl RakitApp {
                             cols[0].label(RichText::new("SERIAL").monospace().size(11.0).color(TEXT_MUTED));
                             cols[1].label(RichText::new("STATUS").monospace().size(11.0).color(TEXT_MUTED));
                             cols[2].label(RichText::new("MODEL").monospace().size(11.0).color(TEXT_MUTED));
-                            cols[3].with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(RichText::new("AKSI").monospace().size(11.0).color(TEXT_MUTED));
+                            cols[3].horizontal(|ui| {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(RichText::new("AKSI").monospace().size(11.0).color(TEXT_MUTED));
+                                });
                             });
                         });
                     });
@@ -1202,23 +1204,25 @@ impl RakitApp {
                                         .color(TEXT_MUTED),
                                 );
 
-                                cols[3].with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui
-                                        .add_enabled(
-                                            d.state == "device" && !self.device_tool_busy,
-                                            egui::Button::new("Screenshot"),
-                                        )
-                                        .clicked()
-                                    {
-                                        screenshot_target = Some(d.serial.clone());
-                                    }
-                                    if ui.button("Logcat").clicked() {
-                                        open_logcat_serial = Some(d.serial.clone());
-                                    }
-                                    let pakai_lbl = if is_selected { "Dipakai ✓" } else { "Pakai" };
-                                    if ui.button(pakai_lbl).clicked() {
-                                        pick_serial = Some(d.serial.clone());
-                                    }
+                                cols[3].horizontal(|ui| {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if ui
+                                            .add_enabled(
+                                                d.state == "device" && !self.device_tool_busy,
+                                                egui::Button::new("Screenshot"),
+                                            )
+                                            .clicked()
+                                        {
+                                            screenshot_target = Some(d.serial.clone());
+                                        }
+                                        if ui.button("Logcat").clicked() {
+                                            open_logcat_serial = Some(d.serial.clone());
+                                        }
+                                        let pakai_lbl = if is_selected { "Dipakai ✓" } else { "Pakai" };
+                                        if ui.button(pakai_lbl).clicked() {
+                                            pick_serial = Some(d.serial.clone());
+                                        }
+                                    });
                                 });
                             });
                         });
