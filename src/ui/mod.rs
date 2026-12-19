@@ -166,8 +166,10 @@ pub(super) struct RakitApp {
     pub(super) loading_devices: bool,
     pub(super) last_poll: Instant,
     pub(super) wireless_addr: String,
+    pub(super) wireless_history: Vec<String>,
     pub(super) wireless_pair_addr: String,
     pub(super) wireless_pair_code: String,
+    pub(super) scrcpy_path: Option<PathBuf>,
     pub(super) device_tool_busy: bool,
     pub(super) device_tool_result: Option<Result<String, String>>,
     pub(super) device_details: Option<DeviceDetails>,
@@ -225,6 +227,7 @@ pub(super) struct RakitApp {
     pub(super) deeplink_package: String,
     pub(super) intent_action: String,
     pub(super) intent_component: String,
+    pub(super) input_text: String,
     pub(super) tools_result: Option<Result<String, String>>,
     pub(super) tools_busy: bool,
 }
@@ -253,8 +256,10 @@ impl RakitApp {
             loading_devices: false,
             last_poll: Instant::now(),
             wireless_addr: cfg.wireless_addr,
+            wireless_history: cfg.wireless_history,
             wireless_pair_addr: String::new(),
             wireless_pair_code: String::new(),
+            scrcpy_path: adb::find_scrcpy(),
             device_tool_busy: false,
             device_tool_result: None,
             device_details: None,
@@ -308,6 +313,7 @@ impl RakitApp {
             deeplink_package: String::new(),
             intent_action: "android.intent.action.VIEW".to_string(),
             intent_component: String::new(),
+            input_text: String::new(),
             tools_result: None,
             tools_busy: false,
         };
@@ -331,8 +337,20 @@ impl RakitApp {
             log_autoscroll: self.log_autoscroll,
             log_auto_reconnect: self.log_auto_reconnect,
             apk_history: self.apk_history.clone(),
+            wireless_history: self.wireless_history.clone(),
         };
         cfg.save();
+    }
+
+    pub(super) fn push_wireless_history(&mut self, addr: &str) {
+        let a = addr.trim().to_string();
+        if a.is_empty() {
+            return;
+        }
+        self.wireless_history.retain(|x| x != &a);
+        self.wireless_history.insert(0, a);
+        self.wireless_history.truncate(5);
+        self.save_config();
     }
 
     pub(super) fn push_apk_history(&mut self, path: &str) {
@@ -588,7 +606,7 @@ impl RakitApp {
                     (t(self.lang, "Pasang APK — install -r ke perangkat", "Install APK — install -r to device"), 1),
                     (t(self.lang, "Aplikasi — kelola paket terpasang", "Apps — manage installed packages"), 2),
                     (t(self.lang, "Logcat — stream log aplikasi", "Logcat — stream app logs"), 3),
-                    (t(self.lang, "Tools — port forwarding & deep link", "Tools — port forwarding & deep link"), 4),
+                    (t(self.lang, "Alat — port forwarding & deep link", "Tools — port forwarding & deep link"), 4),
                     (t(self.lang, "Doctor — cek ADB & server", "Doctor — check ADB & server"), 5),
                     (t(self.lang, "Muat ulang perangkat (adb devices -l)", "Refresh devices (adb devices -l)"), 6),
                 ];
@@ -810,7 +828,7 @@ impl eframe::App for RakitApp {
                     (Tab::Install, t(self.lang, "Pasang APK", "Install APK"), None),
                     (Tab::Apps, t(self.lang, "Aplikasi", "Apps"), None),
                     (Tab::Logcat, "Logcat", None),
-                    (Tab::Tools, "Tools", None),
+                    (Tab::Tools, t(self.lang, "Alat", "Tools"), None),
                     (Tab::Doctor, "Doctor", None),
                 ];
 

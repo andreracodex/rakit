@@ -335,7 +335,11 @@ impl RakitApp {
                         if ui
                             .add_enabled(
                                 !self.tools_busy,
-                                egui::Button::new("Clear Reverse All"),
+                                egui::Button::new(t(
+                                    self.lang,
+                                    "Hapus Semua Reverse",
+                                    "Clear Reverse All",
+                                )),
                             )
                             .clicked()
                         {
@@ -344,7 +348,11 @@ impl RakitApp {
                         if ui
                             .add_enabled(
                                 !self.tools_busy,
-                                egui::Button::new("Clear Forward All"),
+                                egui::Button::new(t(
+                                    self.lang,
+                                    "Hapus Semua Forward",
+                                    "Clear Forward All",
+                                )),
                             )
                             .clicked()
                         {

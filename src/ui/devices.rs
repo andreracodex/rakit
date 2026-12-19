@@ -62,7 +62,7 @@ impl RakitApp {
         }
         self.device_tool_busy = true;
         self.device_tool_result = None;
-        self.save_config();
+        self.push_wireless_history(&addr);
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         let custom_adb = self.custom_adb_path.clone();
@@ -85,7 +85,7 @@ impl RakitApp {
         }
         self.device_tool_busy = true;
         self.device_tool_result = None;
-        self.save_config();
+        self.push_wireless_history(&addr);
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         let custom_adb = self.custom_adb_path.clone();
@@ -101,7 +101,7 @@ impl RakitApp {
     pub(super) fn run_wireless_disconnect(&mut self) {
         self.device_tool_busy = true;
         self.device_tool_result = None;
-        self.save_config();
+        self.push_wireless_history(&addr);
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         let custom_adb = self.custom_adb_path.clone();
@@ -124,7 +124,7 @@ impl RakitApp {
     pub(super) fn run_screenshot(&mut self, serial: String, dest: PathBuf) {
         self.device_tool_busy = true;
         self.device_tool_result = None;
-        self.save_config();
+        self.push_wireless_history(&addr);
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         let custom_adb = self.custom_adb_path.clone();
@@ -214,6 +214,26 @@ impl RakitApp {
         }
     }
 
+    pub(super) fn run_mirror_scrcpy(&mut self, serial: String) {
+        let Some(scrcpy) = self.scrcpy_path.clone() else {
+            self.device_tool_result = Some(Err(t(
+                self.lang,
+                "scrcpy tidak ditemukan di PATH.",
+                "scrcpy not found in PATH.",
+            )
+            .to_string()));
+            return;
+        };
+        match adb::launch_scrcpy(&scrcpy, &serial) {
+            Ok(()) => {
+                self.device_tool_result = Some(Ok(format!("Mirroring {} (scrcpy) dibuka.", serial)));
+            }
+            Err(e) => {
+                self.device_tool_result = Some(Err(e.to_string()));
+            }
+        }
+    }
+
     pub(super) fn ui_devices(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
@@ -283,6 +303,7 @@ impl RakitApp {
         let mut open_logcat_serial: Option<String> = None;
         let mut screenshot_target: Option<String> = None;
         let mut record_target: Option<String> = None;
+        let mut mirror_target: Option<String> = None;
         let mut stop_record = false;
 
         Frame::none()
@@ -356,8 +377,12 @@ impl RakitApp {
                                                 .unwrap_or(0);
                                             if ui
                                                 .button(
-                                                    RichText::new(format!("■ Stop ({}s)", elapsed))
-                                                        .color(RED),
+                                                    RichText::new(format!(
+                                                        "■ {} ({}s)",
+                                                        t(self.lang, "Hentikan", "Stop"),
+                                                        elapsed
+                                                    ))
+                                                    .color(RED),
                                                 )
                                                 .clicked()
                                             {
@@ -368,7 +393,7 @@ impl RakitApp {
                                                 d.state == "device"
                                                     && !self.device_tool_busy
                                                     && !self.screenrecord_active,
-                                                egui::Button::new("Record"),
+                                                egui::Button::new(t(self.lang, "Rekam", "Record")),
                                             )
                                             .clicked()
                                         {
@@ -378,7 +403,11 @@ impl RakitApp {
                                         if ui
                                             .add_enabled(
                                                 d.state == "device" && !self.device_tool_busy,
-                                                egui::Button::new("Screenshot"),
+                                                egui::Button::new(t(
+                                                    self.lang,
+                                                    "Tangkapan Layar",
+                                                    "Screenshot",
+                                                )),
                                             )
                                             .clicked()
                                         {
@@ -386,6 +415,19 @@ impl RakitApp {
                                         }
                                         if ui.button("Logcat").clicked() {
                                             open_logcat_serial = Some(d.serial.clone());
+                                        }
+                                        let mirror_btn = ui
+                                            .add_enabled(
+                                                d.state == "device" && self.scrcpy_path.is_some(),
+                                                egui::Button::new("Mirror"),
+                                            )
+                                            .on_disabled_hover_text(t(
+                                                self.lang,
+                                                "Pasang scrcpy di PATH untuk mengaktifkan Mirror",
+                                                "Install scrcpy in PATH to enable Mirror",
+                                            ));
+                                        if mirror_btn.clicked() {
+                                            mirror_target = Some(d.serial.clone());
                                         }
                                         let pakai_lbl = if is_selected {
                                             t(self.lang, "Dipakai ✓", "Active ✓")
@@ -404,6 +446,9 @@ impl RakitApp {
 
         if stop_record {
             self.stop_screenrecord();
+        }
+        if let Some(serial) = mirror_target {
+            self.run_mirror_scrcpy(serial);
         }
         if let Some(s) = pick_serial {
             self.selected_serial = Some(s.clone());
@@ -585,13 +630,19 @@ impl RakitApp {
                             .desired_width(180.0),
                     );
                     if ui
-                        .add_enabled(!self.device_tool_busy, egui::Button::new("Connect"))
+                        .add_enabled(
+                            !self.device_tool_busy,
+                            egui::Button::new(t(self.lang, "Sambungkan", "Connect")),
+                        )
                         .clicked()
                     {
                         self.run_wireless_connect();
                     }
                     if ui
-                        .add_enabled(!self.device_tool_busy, egui::Button::new("Disconnect All"))
+                        .add_enabled(
+                            !self.device_tool_busy,
+                            egui::Button::new(t(self.lang, "Putuskan Semua", "Disconnect All")),
+                        )
                         .clicked()
                     {
                         self.run_wireless_disconnect();
@@ -609,17 +660,43 @@ impl RakitApp {
                     );
                     ui.add(
                         TextEdit::singleline(&mut self.wireless_pair_code)
-                            .hint_text("Kode 6 digit")
+                            .hint_text(t(self.lang, "Kode 6 digit", "6-digit code"))
                             .font(FontId::monospace(12.0))
                             .desired_width(110.0),
                     );
                     if ui
-                        .add_enabled(!self.device_tool_busy, egui::Button::new("Pair"))
+                        .add_enabled(
+                            !self.device_tool_busy,
+                            egui::Button::new(t(self.lang, "Pasangkan", "Pair")),
+                        )
                         .clicked()
                     {
                         self.run_wireless_pair();
                     }
                 });
+
+                if !self.wireless_history.is_empty() {
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(t(self.lang, "Riwayat:", "Recent:"))
+                                .size(11.5)
+                                .color(TEXT_MUTED),
+                        );
+                        let hist = self.wireless_history.clone();
+                        for addr in hist {
+                            if ui
+                                .selectable_label(
+                                    self.wireless_addr == addr,
+                                    RichText::new(&addr).monospace().size(11.5),
+                                )
+                                .clicked()
+                            {
+                                self.wireless_addr = addr;
+                            }
+                        }
+                    });
+                }
 
                 if let Some(res) = &self.device_tool_result {
                     ui.add_space(8.0);

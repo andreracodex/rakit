@@ -21,6 +21,7 @@ pub struct RakitConfig {
     pub log_autoscroll: bool,
     pub log_auto_reconnect: bool,
     pub apk_history: Vec<String>,
+    pub wireless_history: Vec<String>,
 }
 
 impl Default for RakitConfig {
@@ -36,6 +37,7 @@ impl Default for RakitConfig {
             log_autoscroll: true,
             log_auto_reconnect: true,
             apk_history: Vec::new(),
+            wireless_history: Vec::new(),
         }
     }
 }
@@ -123,6 +125,11 @@ impl RakitConfig {
                         cfg.apk_history.push(val.to_string());
                     }
                 }
+                "wireless_history" => {
+                    if !val.is_empty() && cfg.wireless_history.len() < 5 && !cfg.wireless_history.contains(&val.to_string()) {
+                        cfg.wireless_history.push(val.to_string());
+                    }
+                }
                 _ => {}
             }
         }
@@ -152,6 +159,9 @@ impl RakitConfig {
         for item in self.apk_history.iter().take(5) {
             lines.push(format!("apk_history={}", sanitize_line(item)));
         }
+        for item in self.wireless_history.iter().take(5) {
+            lines.push(format!("wireless_history={}", sanitize_line(item)));
+        }
         lines.join("\n") + "\n"
     }
 }
@@ -180,6 +190,7 @@ mod tests {
                 r"C:\app\debug.apk".to_string(),
                 r"C:\app\release.apk".to_string(),
             ],
+            wireless_history: vec!["192.168.1.50:5555".to_string()],
         };
         let serialized = cfg.serialize();
         let parsed = RakitConfig::parse(&serialized);

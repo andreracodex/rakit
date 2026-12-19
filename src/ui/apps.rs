@@ -233,14 +233,14 @@ impl RakitApp {
                                                 self.confirm_uninstall = None;
                                             }
                                         } else {
-                                            if ui.button("Uninstall").clicked() {
+                                            if ui.button(t(self.lang, "Hapus", "Uninstall")).clicked() {
                                                 self.confirm_uninstall = Some(pkg.clone());
                                             }
-                                            if ui.button("Clear").clicked() {
+                                            if ui.button(t(self.lang, "Hapus Data", "Clear")).clicked() {
                                                 pending_action =
                                                     Some((AppAction::ClearData, pkg.clone()));
                                             }
-                                            if ui.button("Stop").clicked() {
+                                            if ui.button(t(self.lang, "Hentikan", "Stop")).clicked() {
                                                 pending_action =
                                                     Some((AppAction::ForceStop, pkg.clone()));
                                             }

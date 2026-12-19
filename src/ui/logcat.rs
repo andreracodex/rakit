@@ -314,9 +314,15 @@ impl RakitApp {
                     ui.ctx().copy_text(filtered_text);
                     self.log_copied_until = Some(Instant::now() + Duration::from_secs(2));
                 }
-                ui.checkbox(&mut self.log_autoscroll, "Auto-scroll");
+                ui.checkbox(
+                    &mut self.log_autoscroll,
+                    t(self.lang, "Gulir Otomatis", "Auto-scroll"),
+                );
                 if !self.log_all_processes {
-                    ui.checkbox(&mut self.log_auto_reconnect, "Auto-PID");
+                    ui.checkbox(
+                        &mut self.log_auto_reconnect,
+                        t(self.lang, "PID Otomatis", "Auto-PID"),
+                    );
                 }
             });
         });
@@ -325,7 +331,10 @@ impl RakitApp {
         ui.add_space(10.0);
 
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut self.log_all_processes, "All-Process");
+            ui.checkbox(
+                &mut self.log_all_processes,
+                t(self.lang, "Semua Proses", "All-Process"),
+            );
             if !self.log_all_processes {
                 ui.label(RichText::new("App ID:").color(TEXT_MUTED));
                 ui.add(

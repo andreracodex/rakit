@@ -892,6 +892,111 @@ pub fn is_crash_line(line: &str) -> bool {
         || lower.contains("anr in ")
 }
 
+pub fn escape_adb_input_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            ' ' => out.push_str("%s"),
+            '\\' | '"' | '\'' | '&' | '|' | ';' | '(' | ')' | '<' | '>' | '$' | '`' | '*'
+            | '?' | '#' | '~' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+pub fn send_input_text(adb: &Path, serial: &str, text: &str) -> Result<(), RakitError> {
+    let escaped = escape_adb_input_text(text);
+    run_capture(
+        adb,
+        &["-s", serial, "shell", "input", "text", &escaped],
+        "mengirim teks ke perangkat",
+    )?;
+    Ok(())
+}
+
+pub fn set_dark_mode(adb: &Path, serial: &str, enabled: bool) -> Result<(), RakitError> {
+    let mode = if enabled { "yes" } else { "no" };
+    run_capture(
+        adb,
+        &["-s", serial, "shell", "cmd", "uimode", "night", mode],
+        "mengubah Dark Mode",
+    )?;
+    Ok(())
+}
+
+pub fn set_animation_scale(adb: &Path, serial: &str, scale: &str) -> Result<(), RakitError> {
+    for key in [
+        "window_animation_scale",
+        "transition_animation_scale",
+        "animator_duration_scale",
+    ] {
+        run_capture(
+            adb,
+            &["-s", serial, "shell", "settings", "put", "global", key, scale],
+            &format!("mengatur {}", key),
+        )?;
+    }
+    Ok(())
+}
+
+pub fn set_layout_bounds(adb: &Path, serial: &str, enabled: bool) -> Result<(), RakitError> {
+    let val = if enabled { "true" } else { "false" };
+    run_capture(
+        adb,
+        &["-s", serial, "shell", "setprop", "debug.layout", val],
+        "mengatur debug.layout",
+    )?;
+    // Memicu sistem Android membaca ulang SystemProperties (SYSPROPS_TRANSACTION)
+    let _ = run_capture(
+        adb,
+        &["-s", serial, "shell", "service", "call", "activity", "1599295570"],
+        "menyegarkan layout bounds",
+    );
+    Ok(())
+}
+
+pub fn set_wifi_enabled(adb: &Path, serial: &str, enabled: bool) -> Result<(), RakitError> {
+    let action = if enabled { "enable" } else { "disable" };
+    run_capture(
+        adb,
+        &["-s", serial, "shell", "svc", "wifi", action],
+        "mengubah status Wi-Fi",
+    )?;
+    Ok(())
+}
+
+pub fn find_scrcpy() -> Option<PathBuf> {
+    let path_var = env::var_os("PATH")?;
+    let exe_name = if cfg!(windows) { "scrcpy.exe" } else { "scrcpy" };
+    for dir in env::split_paths(&path_var) {
+        let cand = dir.join(exe_name);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+pub fn launch_scrcpy(scrcpy: &Path, serial: &str) -> Result<(), RakitError> {
+    let mut cmd = Command::new(scrcpy);
+    cmd.args(["-s", serial])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd.spawn()
+        .map_err(|e| RakitError::AdbExec("scrcpy".to_string(), e))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1034,5 +1139,13 @@ package:com.alpha.app
         assert!(is_crash_line("Caused by: java.lang.NullPointerException"));
         assert!(is_crash_line("ANR in com.example.app"));
         assert!(!is_crash_line("04-12 10:00:00.123 123 123 I MyApp: started"));
+    }
+
+    #[test]
+    fn escapes_adb_input_text_properly() {
+        assert_eq!(
+            super::escape_adb_input_text("hello world! & test=1"),
+            r"hello%sworld!%s\&%stest=1"
+        );
     }
 }

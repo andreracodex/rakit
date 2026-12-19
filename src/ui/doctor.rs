@@ -110,7 +110,7 @@ impl RakitApp {
                 let restart_lbl = if self.restarting_server {
                     t(self.lang, "Merestart...", "Restarting...")
                 } else {
-                    "Restart ADB Server"
+                    t(self.lang, "Restart Server ADB", "Restart ADB Server")
                 };
                 if ui
                     .add_enabled(!self.restarting_server, egui::Button::new(restart_lbl))
@@ -220,7 +220,14 @@ impl RakitApp {
                 );
                 ui.add_space(10.0);
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Download Platform-Tools (ZIP)").clicked() {
+                    if ui
+                        .button(t(
+                            self.lang,
+                            "Unduh Platform-Tools (ZIP)",
+                            "Download Platform-Tools (ZIP)",
+                        ))
+                        .clicked()
+                    {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(
                             adb::platform_tools_download_url(),
                         ));
