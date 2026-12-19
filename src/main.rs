@@ -2,7 +2,8 @@ mod adb;
 mod config;
 mod device;
 mod error;
-mod gui;
+mod pattern;
+mod ui;
 
 use std::path::PathBuf;
 use std::process;
@@ -84,6 +85,18 @@ enum Commands {
         #[arg(value_name = "OUT.PNG", default_value = "screenshot.png")]
         output: PathBuf,
     },
+
+    /// Tampilkan info detail perangkat (model, Android/API, ABI, layar, Wi-Fi IP, baterai)
+    Info,
+
+    /// Kirim deep link (ACTION_VIEW) ke perangkat
+    Deeplink {
+        /// URI target (contoh: myapp://home atau https://example.com)
+        uri: String,
+        /// Package target opsional
+        #[arg(long, short = 'p')]
+        package: Option<String>,
+    },
 }
 
 fn main() {
@@ -97,7 +110,7 @@ fn main() {
 fn run(cli: Cli) -> Result<(), RakitError> {
     match cli.command {
         None => {
-            if let Err(e) = gui::run_gui() {
+            if let Err(e) = ui::run_gui() {
                 eprintln!("Gagal membuka UI: {}", e);
                 process::exit(1);
             }
@@ -122,6 +135,10 @@ fn run(cli: Cli) -> Result<(), RakitError> {
         Some(Commands::Pair { addr, code }) => cmd_pair(&addr, &code),
         Some(Commands::Connect { addr }) => cmd_connect(&addr),
         Some(Commands::Screenshot { output }) => cmd_screenshot(cli.serial.as_deref(), &output),
+        Some(Commands::Info) => cmd_info(cli.serial.as_deref()),
+        Some(Commands::Deeplink { uri, package }) => {
+            cmd_deeplink(cli.serial.as_deref(), &uri, package.as_deref())
+        }
     }
 }
 
@@ -240,4 +257,30 @@ fn cmd_logs(serial: Option<&str>, app_id: &str) -> Result<(), RakitError> {
     );
     println!("(Catatan: jika proses dimulai ulang, jalankan kembali `rakit logs`.)\n");
     adb::stream_logcat(&adb, &dev.serial, pid)
+}
+
+fn cmd_info(serial: Option<&str>) -> Result<(), RakitError> {
+    let adb = adb::find_adb(None)?;
+    let devices = adb::list_devices(&adb)?;
+    let dev = select_device(&devices, serial, "info")?;
+    let info = adb::fetch_device_details(&adb, &dev.serial)?;
+    println!("Serial    : {}", info.serial);
+    println!("Model     : {} {}", info.manufacturer, info.model);
+    println!("Android   : {} (API {})", info.android_version, info.sdk_version);
+    println!("ABI       : {}", info.abi);
+    println!("Screen    : {} ({})", info.resolution, info.density);
+    println!("Wi-Fi IP  : {}", info.wifi_ip.as_deref().unwrap_or("-"));
+    println!("Battery   : {}", info.battery_level.as_deref().unwrap_or("-"));
+    Ok(())
+}
+
+fn cmd_deeplink(serial: Option<&str>, uri: &str, package: Option<&str>) -> Result<(), RakitError> {
+    let adb = adb::find_adb(None)?;
+    let devices = adb::list_devices(&adb)?;
+    let dev = select_device(&devices, serial, &format!("deeplink {}", uri))?;
+    let out = adb::send_deep_link(&adb, &dev.serial, uri, package)?;
+    if !out.is_empty() {
+        println!("{}", out);
+    }
+    Ok(())
 }

@@ -1,0 +1,934 @@
+mod apps;
+mod devices;
+mod doctor;
+mod install;
+mod logcat;
+mod tools;
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::process::Child;
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{
+    self, Align, Color32, FontId, Frame, Key, Layout, Margin, RichText, Rounding, Stroke, TextEdit,
+    Vec2,
+};
+
+use crate::adb::{self, DeviceDetails, ForwardDirection, PortForwardRule};
+use crate::config::{Lang, RakitConfig};
+use crate::device::Device;
+use crate::pattern::RegexMatcher;
+
+pub(super) fn t(lang: Lang, id: &'static str, en: &'static str) -> &'static str {
+    match lang {
+        Lang::Id => id,
+        Lang::En => en,
+    }
+}
+
+pub(super) const MAX_LOG_LINES: usize = 4000;
+
+#[cfg(windows)]
+pub(super) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+pub(super) const BG_MAIN: Color32 = Color32::from_rgb(13, 15, 18);
+pub(super) const BG_PANEL: Color32 = Color32::from_rgb(17, 20, 24);
+pub(super) const BG_CARD: Color32 = Color32::from_rgb(22, 26, 32);
+pub(super) const BG_HOVER: Color32 = Color32::from_rgb(30, 35, 43);
+pub(super) const BORDER: Color32 = Color32::from_rgb(38, 43, 51);
+pub(super) const TEXT_PRI: Color32 = Color32::from_rgb(230, 233, 238);
+pub(super) const TEXT_MUTED: Color32 = Color32::from_rgb(139, 148, 158);
+pub(super) const GREEN: Color32 = Color32::from_rgb(63, 185, 80);
+pub(super) const AMBER: Color32 = Color32::from_rgb(227, 179, 65);
+pub(super) const AMBER_BG: Color32 = Color32::from_rgb(24, 20, 13);
+pub(super) const AMBER_BORDER: Color32 = Color32::from_rgb(112, 84, 32);
+pub(super) const RED: Color32 = Color32::from_rgb(248, 81, 73);
+pub(super) const RED_BG: Color32 = Color32::from_rgb(28, 16, 18);
+pub(super) const RED_BORDER: Color32 = Color32::from_rgb(110, 42, 42);
+pub(super) const BLUE: Color32 = Color32::from_rgb(121, 192, 255);
+pub(super) const CRASH_BG: Color32 = Color32::from_rgb(46, 18, 22);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tab {
+    Devices,
+    Install,
+    Apps,
+    Logcat,
+    Tools,
+    Doctor,
+}
+
+#[derive(Clone)]
+pub(super) struct LogEntry {
+    pub(super) text: String,
+    pub(super) level: Option<adb::LogLevel>,
+    pub(super) is_crash: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum AppAction {
+    Launch,
+    ForceStop,
+    ClearData,
+    Uninstall,
+}
+
+pub(super) enum BgMsg {
+    DoctorDone(DoctorState),
+    ServerRestarted(DoctorState),
+    DevicesDone(Result<Vec<Device>, String>),
+    DeviceDetailsDone(String, Result<DeviceDetails, String>),
+    DeviceToolDone(Result<String, String>, bool),
+    ScreenRecordDone(Result<String, String>),
+    InstallDone(Result<String, String>),
+    AppsDone(Result<Vec<String>, String>),
+    AppActionDone(Result<String, String>, bool),
+    PortForwardsDone(Result<Vec<PortForwardRule>, String>),
+    ToolActionDone(Result<String, String>, bool),
+    LogLine(LogEntry),
+    LogStatus(Option<u32>, String),
+    LogStopped(Option<String>),
+}
+
+#[derive(Clone, Default)]
+pub(super) struct DoctorState {
+    pub(super) adb_path: Option<PathBuf>,
+    pub(super) adb_version_short: Option<String>,
+    pub(super) adb_version_lines: Vec<String>,
+    pub(super) server_ok: bool,
+    pub(super) error: Option<String>,
+}
+
+pub fn run_gui() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("rakit v0.1")
+            .with_inner_size([1060.0, 680.0])
+            .with_min_inner_size([840.0, 520.0]),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "rakit v0.1",
+        options,
+        Box::new(|cc| {
+            apply_theme(&cc.egui_ctx);
+            Ok(Box::new(RakitApp::new(cc.egui_ctx.clone())))
+        }),
+    )
+}
+
+fn apply_theme(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::dark();
+    visuals.window_fill = BG_MAIN;
+    visuals.panel_fill = BG_MAIN;
+    visuals.extreme_bg_color = BG_MAIN;
+    visuals.faint_bg_color = BG_CARD;
+    visuals.widgets.noninteractive.bg_fill = BG_PANEL;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRI);
+    visuals.widgets.inactive.bg_fill = BG_CARD;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRI);
+    visuals.widgets.hovered.bg_fill = BG_HOVER;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(72, 82, 96));
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT_PRI);
+    visuals.widgets.active.bg_fill = Color32::from_rgb(38, 45, 56);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(100, 115, 136));
+    visuals.selection.bg_fill = Color32::from_rgb(36, 48, 66);
+    visuals.selection.stroke = Stroke::new(1.0_f32, Color32::from_rgb(90, 130, 190));
+    ctx.set_visuals(visuals);
+}
+
+pub(super) struct RakitApp {
+    pub(super) ctx: egui::Context,
+    pub(super) tx: Sender<BgMsg>,
+    pub(super) rx: Receiver<BgMsg>,
+
+    pub(super) tab: Tab,
+    pub(super) lang: Lang,
+    pub(super) selected_serial: Option<String>,
+    pub(super) show_cli_preview: bool,
+    pub(super) copied_until: Option<Instant>,
+    pub(super) show_palette: bool,
+    pub(super) palette_query: String,
+
+    pub(super) doctor: DoctorState,
+    pub(super) restarting_server: bool,
+    pub(super) custom_adb_path: Option<PathBuf>,
+
+    pub(super) devices: Vec<Device>,
+    pub(super) devices_error: Option<String>,
+    pub(super) loading_devices: bool,
+    pub(super) last_poll: Instant,
+    pub(super) wireless_addr: String,
+    pub(super) wireless_pair_addr: String,
+    pub(super) wireless_pair_code: String,
+    pub(super) device_tool_busy: bool,
+    pub(super) device_tool_result: Option<Result<String, String>>,
+    pub(super) device_details: Option<DeviceDetails>,
+    pub(super) device_details_loading: bool,
+    pub(super) device_details_error: Option<String>,
+    pub(super) screenrecord_active: bool,
+    pub(super) screenrecord_serial: Option<String>,
+    pub(super) screenrecord_started_at: Option<Instant>,
+    pub(super) screenrecord_child: Arc<Mutex<Option<Child>>>,
+    pub(super) screenrecord_dest: Option<PathBuf>,
+
+    pub(super) apk_path: String,
+    pub(super) apk_allow_downgrade: bool,
+    pub(super) apk_grant_permissions: bool,
+    pub(super) apk_history: Vec<String>,
+    pub(super) installing: bool,
+    pub(super) install_result: Option<Result<String, String>>,
+
+    pub(super) apps: Vec<String>,
+    pub(super) apps_loading: bool,
+    pub(super) apps_error: Option<String>,
+    pub(super) apps_third_party_only: bool,
+    pub(super) apps_filter: String,
+    pub(super) apps_action_result: Option<Result<String, String>>,
+    pub(super) confirm_uninstall: Option<String>,
+
+    pub(super) app_id: String,
+    pub(super) log_lines: VecDeque<LogEntry>,
+    pub(super) log_running: bool,
+    pub(super) log_pid: Option<u32>,
+    pub(super) log_status: Option<String>,
+    pub(super) log_error: Option<String>,
+    pub(super) log_child: Arc<Mutex<Option<Child>>>,
+    pub(super) log_stop_flag: Arc<AtomicBool>,
+    pub(super) log_autoscroll: bool,
+    pub(super) log_auto_reconnect: bool,
+    pub(super) log_all_processes: bool,
+    pub(super) log_search: String,
+    pub(super) log_use_regex: bool,
+    pub(super) log_regex_error: Option<String>,
+    pub(super) log_crashes_only: bool,
+    pub(super) log_show_v: bool,
+    pub(super) log_show_d: bool,
+    pub(super) log_show_i: bool,
+    pub(super) log_show_w: bool,
+    pub(super) log_show_e: bool,
+    pub(super) log_copied_until: Option<Instant>,
+
+    pub(super) port_forwards: Vec<PortForwardRule>,
+    pub(super) port_forwards_loading: bool,
+    pub(super) port_direction: ForwardDirection,
+    pub(super) port_first: String,
+    pub(super) port_second: String,
+    pub(super) deeplink_uri: String,
+    pub(super) deeplink_package: String,
+    pub(super) intent_action: String,
+    pub(super) intent_component: String,
+    pub(super) tools_result: Option<Result<String, String>>,
+    pub(super) tools_busy: bool,
+}
+
+impl RakitApp {
+    fn new(ctx: egui::Context) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let cfg = RakitConfig::load();
+        let initial_apk = cfg.apk_history.first().cloned().unwrap_or_default();
+        let mut app = Self {
+            ctx,
+            tx,
+            rx,
+            tab: Tab::Devices,
+            lang: cfg.lang,
+            selected_serial: None,
+            show_cli_preview: cfg.show_cli_preview,
+            copied_until: None,
+            show_palette: false,
+            palette_query: String::new(),
+            doctor: DoctorState::default(),
+            restarting_server: false,
+            custom_adb_path: cfg.custom_adb_path.map(PathBuf::from),
+            devices: Vec::new(),
+            devices_error: None,
+            loading_devices: false,
+            last_poll: Instant::now(),
+            wireless_addr: cfg.wireless_addr,
+            wireless_pair_addr: String::new(),
+            wireless_pair_code: String::new(),
+            device_tool_busy: false,
+            device_tool_result: None,
+            device_details: None,
+            device_details_loading: false,
+            device_details_error: None,
+            screenrecord_active: false,
+            screenrecord_serial: None,
+            screenrecord_started_at: None,
+            screenrecord_child: Arc::new(Mutex::new(None)),
+            screenrecord_dest: None,
+            apk_path: initial_apk,
+            apk_allow_downgrade: cfg.apk_allow_downgrade,
+            apk_grant_permissions: cfg.apk_grant_permissions,
+            apk_history: cfg.apk_history,
+            installing: false,
+            install_result: None,
+            apps: Vec::new(),
+            apps_loading: false,
+            apps_error: None,
+            apps_third_party_only: true,
+            apps_filter: String::new(),
+            apps_action_result: None,
+            confirm_uninstall: None,
+            app_id: cfg.app_id,
+            log_lines: VecDeque::with_capacity(MAX_LOG_LINES),
+            log_running: false,
+            log_pid: None,
+            log_status: None,
+            log_error: None,
+            log_child: Arc::new(Mutex::new(None)),
+            log_stop_flag: Arc::new(AtomicBool::new(false)),
+            log_autoscroll: cfg.log_autoscroll,
+            log_auto_reconnect: cfg.log_auto_reconnect,
+            log_all_processes: false,
+            log_search: String::new(),
+            log_use_regex: false,
+            log_regex_error: None,
+            log_crashes_only: false,
+            log_show_v: true,
+            log_show_d: true,
+            log_show_i: true,
+            log_show_w: true,
+            log_show_e: true,
+            log_copied_until: None,
+            port_forwards: Vec::new(),
+            port_forwards_loading: false,
+            port_direction: ForwardDirection::Reverse,
+            port_first: "tcp:8080".to_string(),
+            port_second: "tcp:8080".to_string(),
+            deeplink_uri: String::new(),
+            deeplink_package: String::new(),
+            intent_action: "android.intent.action.VIEW".to_string(),
+            intent_component: String::new(),
+            tools_result: None,
+            tools_busy: false,
+        };
+        app.refresh_doctor();
+        app.refresh_devices();
+        app
+    }
+
+    pub(super) fn save_config(&self) {
+        let cfg = RakitConfig {
+            lang: self.lang,
+            custom_adb_path: self
+                .custom_adb_path
+                .as_ref()
+                .map(|p| p.display().to_string()),
+            app_id: self.app_id.trim().to_string(),
+            wireless_addr: self.wireless_addr.trim().to_string(),
+            apk_allow_downgrade: self.apk_allow_downgrade,
+            apk_grant_permissions: self.apk_grant_permissions,
+            show_cli_preview: self.show_cli_preview,
+            log_autoscroll: self.log_autoscroll,
+            log_auto_reconnect: self.log_auto_reconnect,
+            apk_history: self.apk_history.clone(),
+        };
+        cfg.save();
+    }
+
+    pub(super) fn push_apk_history(&mut self, path: &str) {
+        let p = path.trim().to_string();
+        if p.is_empty() {
+            return;
+        }
+        self.apk_history.retain(|x| x != &p);
+        self.apk_history.insert(0, p);
+        self.apk_history.truncate(5);
+        self.save_config();
+    }
+
+    fn drain_messages(&mut self) {
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                BgMsg::DoctorDone(st) => self.doctor = st,
+                BgMsg::ServerRestarted(st) => {
+                    self.restarting_server = false;
+                    self.doctor = st;
+                    self.refresh_devices();
+                }
+                BgMsg::DevicesDone(res) => {
+                    self.loading_devices = false;
+                    match res {
+                        Ok(devs) => {
+                            self.devices = devs;
+                            self.devices_error = None;
+                        }
+                        Err(e) => self.devices_error = Some(e),
+                    }
+                }
+                BgMsg::DeviceDetailsDone(serial, res) => {
+                    self.device_details_loading = false;
+                    match res {
+                        Ok(details) => {
+                            if details.serial == serial {
+                                self.device_details = Some(details);
+                                self.device_details_error = None;
+                            }
+                        }
+                        Err(e) => self.device_details_error = Some(e),
+                    }
+                }
+                BgMsg::DeviceToolDone(res, should_refresh) => {
+                    self.device_tool_busy = false;
+                    self.device_tool_result = Some(res);
+                    if should_refresh {
+                        self.refresh_devices();
+                    }
+                }
+                BgMsg::ScreenRecordDone(res) => {
+                    self.screenrecord_active = false;
+                    self.screenrecord_serial = None;
+                    self.screenrecord_started_at = None;
+                    self.device_tool_busy = false;
+                    self.device_tool_result = Some(res);
+                }
+                BgMsg::InstallDone(res) => {
+                    self.installing = false;
+                    self.install_result = Some(res);
+                }
+                BgMsg::AppsDone(res) => {
+                    self.apps_loading = false;
+                    match res {
+                        Ok(list) => {
+                            self.apps = list;
+                            self.apps_error = None;
+                        }
+                        Err(e) => self.apps_error = Some(e),
+                    }
+                }
+                BgMsg::AppActionDone(res, should_refresh) => {
+                    self.apps_action_result = Some(res);
+                    if should_refresh {
+                        self.refresh_apps();
+                    }
+                }
+                BgMsg::PortForwardsDone(res) => {
+                    self.port_forwards_loading = false;
+                    match res {
+                        Ok(rules) => self.port_forwards = rules,
+                        Err(e) => self.tools_result = Some(Err(e)),
+                    }
+                }
+                BgMsg::ToolActionDone(res, should_refresh_ports) => {
+                    self.tools_busy = false;
+                    self.tools_result = Some(res);
+                    if should_refresh_ports {
+                        self.refresh_port_forwards();
+                    }
+                }
+                BgMsg::LogLine(entry) => {
+                    if self.log_lines.len() >= MAX_LOG_LINES {
+                        self.log_lines.pop_front();
+                    }
+                    self.log_lines.push_back(entry);
+                }
+                BgMsg::LogStatus(pid, status) => {
+                    self.log_pid = pid;
+                    self.log_status = Some(status);
+                }
+                BgMsg::LogStopped(err) => {
+                    self.log_running = false;
+                    if let Some(e) = err {
+                        self.log_error = Some(e);
+                    }
+                }
+            }
+        }
+    }
+
+    fn cli_preview(&self) -> String {
+        let serial_flag = self
+            .selected_serial
+            .as_deref()
+            .map(|s| format!(" --serial {}", s))
+            .unwrap_or_default();
+        match self.tab {
+            Tab::Devices => format!("rakit{} devices", serial_flag),
+            Tab::Install => {
+                let apk = if self.apk_path.trim().is_empty() {
+                    "<file.apk>"
+                } else {
+                    self.apk_path.trim()
+                };
+                let mut extra = String::new();
+                if self.apk_allow_downgrade {
+                    extra.push_str(" -d");
+                }
+                if self.apk_grant_permissions {
+                    extra.push_str(" -g");
+                }
+                format!("rakit{} install{} {}", serial_flag, extra, apk)
+            }
+            Tab::Apps => {
+                let all_flag = if self.apps_third_party_only { "" } else { " --all" };
+                format!("rakit{} apps{}", serial_flag, all_flag)
+            }
+            Tab::Logcat => {
+                if self.log_all_processes {
+                    format!("adb{} logcat -v threadtime", serial_flag)
+                } else {
+                    let app = if self.app_id.trim().is_empty() {
+                        "<application-id>"
+                    } else {
+                        self.app_id.trim()
+                    };
+                    format!("rakit{} logs {}", serial_flag, app)
+                }
+            }
+            Tab::Tools => {
+                if !self.deeplink_uri.trim().is_empty() {
+                    format!(
+                        "adb{} shell am start -W -a android.intent.action.VIEW -d \"{}\"",
+                        serial_flag,
+                        self.deeplink_uri.trim()
+                    )
+                } else {
+                    format!(
+                        "adb{} {} {} {}",
+                        serial_flag,
+                        self.port_direction.as_cmd(),
+                        self.port_first.trim(),
+                        self.port_second.trim()
+                    )
+                }
+            }
+            Tab::Doctor => "rakit doctor".to_string(),
+        }
+    }
+
+    pub(super) fn compile_log_regex(&mut self) -> Option<RegexMatcher> {
+        let q = self.log_search.trim();
+        if !self.log_use_regex || q.is_empty() {
+            self.log_regex_error = None;
+            return None;
+        }
+        match RegexMatcher::compile(q, true) {
+            Ok(re) => {
+                self.log_regex_error = None;
+                Some(re)
+            }
+            Err(e) => {
+                self.log_regex_error = Some(e);
+                None
+            }
+        }
+    }
+
+    pub(super) fn log_matches_filter(&self, entry: &LogEntry, compiled: Option<&RegexMatcher>) -> bool {
+        if self.log_crashes_only && !entry.is_crash {
+            return false;
+        }
+        let level_ok = match entry.level {
+            Some(adb::LogLevel::Verbose) => self.log_show_v,
+            Some(adb::LogLevel::Debug) => self.log_show_d,
+            Some(adb::LogLevel::Info) => self.log_show_i,
+            Some(adb::LogLevel::Warn) => self.log_show_w,
+            Some(adb::LogLevel::Error) | Some(adb::LogLevel::Fatal) => self.log_show_e,
+            None => true,
+        };
+        if !level_ok {
+            return false;
+        }
+        let q = self.log_search.trim();
+        if q.is_empty() {
+            return true;
+        }
+        if self.log_use_regex {
+            if let Some(re) = compiled {
+                return re.is_match(&entry.text);
+            }
+            return true;
+        }
+        entry
+            .text
+            .to_ascii_lowercase()
+            .contains(&q.to_ascii_lowercase())
+    }
+
+    fn ui_palette(&mut self, ctx: &egui::Context) {
+        egui::Window::new("Perintah Cepat")
+            .collapsible(false)
+            .resizable(false)
+            .title_bar(false)
+            .anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 72.0))
+            .fixed_size(Vec2::new(440.0, 250.0))
+            .frame(
+                Frame::none()
+                    .fill(BG_PANEL)
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(72, 82, 96)))
+                    .rounding(Rounding::same(8.0))
+                    .inner_margin(Margin::same(12.0)),
+            )
+            .show(ctx, |ui| {
+                let resp = ui.add(
+                    TextEdit::singleline(&mut self.palette_query)
+                        .hint_text(t(
+                            self.lang,
+                            "Ketik perintah... (Esc untuk tutup)",
+                            "Type a command... (Esc to close)",
+                        ))
+                        .font(FontId::monospace(13.0))
+                        .desired_width(ui.available_width()),
+                );
+                resp.request_focus();
+                ui.add_space(8.0);
+
+                let q = self.palette_query.to_ascii_lowercase();
+                let actions = [
+                    (t(self.lang, "Perangkat — lihat daftar perangkat", "Devices — view connected devices"), 0),
+                    (t(self.lang, "Pasang APK — install -r ke perangkat", "Install APK — install -r to device"), 1),
+                    (t(self.lang, "Aplikasi — kelola paket terpasang", "Apps — manage installed packages"), 2),
+                    (t(self.lang, "Logcat — stream log aplikasi", "Logcat — stream app logs"), 3),
+                    (t(self.lang, "Tools — port forwarding & deep link", "Tools — port forwarding & deep link"), 4),
+                    (t(self.lang, "Doctor — cek ADB & server", "Doctor — check ADB & server"), 5),
+                    (t(self.lang, "Muat ulang perangkat (adb devices -l)", "Refresh devices (adb devices -l)"), 6),
+                ];
+
+                for (label, id) in actions {
+                    if !q.is_empty() && !label.to_ascii_lowercase().contains(&q) {
+                        continue;
+                    }
+                    if ui.selectable_label(false, RichText::new(label).size(12.5)).clicked() {
+                        match id {
+                            0 => self.tab = Tab::Devices,
+                            1 => self.tab = Tab::Install,
+                            2 => {
+                                self.tab = Tab::Apps;
+                                if self.apps.is_empty() && !self.apps_loading {
+                                    self.refresh_apps();
+                                }
+                            }
+                            3 => self.tab = Tab::Logcat,
+                            4 => {
+                                self.tab = Tab::Tools;
+                                self.refresh_port_forwards();
+                            }
+                            5 => self.tab = Tab::Doctor,
+                            6 => self.refresh_devices(),
+                            _ => {}
+                        }
+                        self.show_palette = false;
+                    }
+                }
+
+                if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                    self.show_palette = false;
+                }
+            });
+    }
+}
+
+impl eframe::App for RakitApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.drain_messages();
+
+        if self.last_poll.elapsed() >= Duration::from_secs(3) {
+            self.refresh_devices();
+        }
+        if self.screenrecord_active {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        } else {
+            ctx.request_repaint_after(Duration::from_secs(3));
+        }
+
+        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::K)) {
+            self.show_palette = !self.show_palette;
+            self.palette_query.clear();
+        }
+
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        for f in dropped {
+            if let Some(path) = f.path {
+                let is_apk = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("apk"))
+                    .unwrap_or(false);
+                if is_apk {
+                    let s = path.display().to_string();
+                    self.apk_path = s.clone();
+                    self.push_apk_history(&s);
+                    self.tab = Tab::Install;
+                    break;
+                }
+            }
+        }
+
+        egui::TopBottomPanel::top("top_bar")
+            .frame(
+                Frame::none()
+                    .fill(BG_PANEL)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .inner_margin(Margin::symmetric(14.0, 8.0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("rakit").strong().size(15.0).color(TEXT_PRI));
+                    Frame::none()
+                        .fill(BG_CARD)
+                        .stroke(Stroke::new(1.0_f32, BORDER))
+                        .rounding(Rounding::same(4.0))
+                        .inner_margin(Margin::symmetric(6.0, 2.0))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("v0.1").monospace().size(11.0).color(TEXT_MUTED));
+                        });
+
+                    ui.add_space(28.0);
+                    ui.label(RichText::new("--serial").monospace().size(12.0).color(TEXT_MUTED));
+
+                    let auto_lbl = t(self.lang, "Auto (tanpa --serial)", "Auto (no --serial)");
+                    let selected_label = self
+                        .selected_serial
+                        .as_deref()
+                        .unwrap_or(auto_lbl)
+                        .to_string();
+                    egui::ComboBox::from_id_salt("serial_picker")
+                        .width(240.0)
+                        .selected_text(RichText::new(selected_label).monospace().size(12.0))
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(
+                                    self.selected_serial.is_none(),
+                                    RichText::new(auto_lbl).monospace(),
+                                )
+                                .clicked()
+                            {
+                                self.selected_serial = None;
+                            }
+                            for d in &self.devices {
+                                let label = match &d.model {
+                                    Some(m) => format!("{}  ({})", d.serial, m),
+                                    None => d.serial.clone(),
+                                };
+                                let active = self.selected_serial.as_deref() == Some(d.serial.as_str());
+                                if ui
+                                    .selectable_label(active, RichText::new(label).monospace())
+                                    .clicked()
+                                {
+                                    self.selected_serial = Some(d.serial.clone());
+                                }
+                            }
+                        });
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let (dot_color, adb_text) = match (&self.doctor.adb_path, &self.doctor.adb_version_short) {
+                            (Some(_), Some(v)) => (GREEN, format!("adb {}", v)),
+                            (Some(_), None) => (AMBER, t(self.lang, "adb ditemukan", "adb found").to_string()),
+                            (None, _) => (RED, t(self.lang, "adb tidak ada", "adb missing").to_string()),
+                        };
+                        ui.label(RichText::new(adb_text).monospace().size(12.0).color(TEXT_MUTED));
+                        ui.label(RichText::new("●").size(9.0).color(dot_color));
+                        ui.add_space(10.0);
+                        let lang_lbl = match self.lang {
+                            Lang::Id => "ID",
+                            Lang::En => "EN",
+                        };
+                        if ui
+                            .button(RichText::new(lang_lbl).monospace().size(11.5))
+                            .on_hover_text(t(self.lang, "Ganti bahasa (ID / EN)", "Switch language (ID / EN)"))
+                            .clicked()
+                        {
+                            self.lang = match self.lang {
+                                Lang::Id => Lang::En,
+                                Lang::En => Lang::Id,
+                            };
+                            self.save_config();
+                        }
+                        if ui
+                            .button(RichText::new(t(self.lang, "Perintah Ctrl+K", "Commands Ctrl+K")).size(12.0))
+                            .clicked()
+                        {
+                            self.show_palette = true;
+                            self.palette_query.clear();
+                        }
+                    });
+                });
+            });
+
+        egui::TopBottomPanel::bottom("bottom_bar")
+            .frame(
+                Frame::none()
+                    .fill(BG_PANEL)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .inner_margin(Margin::symmetric(12.0, 6.0)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if self.show_cli_preview {
+                        let cmd = self.cli_preview();
+                        ui.label(RichText::new("$").monospace().size(12.0).color(AMBER));
+                        ui.label(RichText::new(&cmd).monospace().size(12.0).color(TEXT_PRI));
+                        let copied = self
+                            .copied_until
+                            .map(|t| t > Instant::now())
+                            .unwrap_or(false);
+                        let copy_lbl = if copied {
+                            t(self.lang, "Tersalin ✓", "Copied ✓")
+                        } else {
+                            t(self.lang, "Salin", "Copy")
+                        };
+                        if ui
+                            .add(egui::Button::new(RichText::new(copy_lbl).size(11.5).color(TEXT_MUTED)).frame(false))
+                            .clicked()
+                        {
+                            ctx.copy_text(cmd);
+                            self.copied_until = Some(Instant::now() + Duration::from_secs(2));
+                        }
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new("Single binary · Rust")
+                                .monospace()
+                                .size(11.5)
+                                .color(TEXT_MUTED),
+                        );
+                    });
+                });
+            });
+
+        egui::SidePanel::left("sidebar")
+            .exact_width(185.0)
+            .resizable(false)
+            .frame(
+                Frame::none()
+                    .fill(BG_PANEL)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .inner_margin(Margin::symmetric(8.0, 12.0)),
+            )
+            .show(ctx, |ui| {
+                let nav = [
+                    (Tab::Devices, t(self.lang, "Perangkat", "Devices"), Some(self.devices.len())),
+                    (Tab::Install, t(self.lang, "Pasang APK", "Install APK"), None),
+                    (Tab::Apps, t(self.lang, "Aplikasi", "Apps"), None),
+                    (Tab::Logcat, "Logcat", None),
+                    (Tab::Tools, "Tools", None),
+                    (Tab::Doctor, "Doctor", None),
+                ];
+
+                for (tab, label, badge) in nav {
+                    let active = self.tab == tab;
+                    let fill = if active { BG_CARD } else { Color32::TRANSPARENT };
+                    let text_col = if active { TEXT_PRI } else { TEXT_MUTED };
+                    let resp = Frame::none()
+                        .fill(fill)
+                        .rounding(Rounding::same(5.0))
+                        .inner_margin(Margin::symmetric(10.0, 7.0))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(label).size(13.0).color(text_col));
+                                if let Some(count) = badge {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(
+                                            RichText::new(count.to_string())
+                                                .monospace()
+                                                .size(12.0)
+                                                .color(TEXT_MUTED),
+                                        );
+                                    });
+                                }
+                            });
+                        })
+                        .response
+                        .interact(egui::Sense::click());
+                    if resp.clicked() {
+                        self.tab = tab;
+                        if tab == Tab::Apps && self.apps.is_empty() && !self.apps_loading {
+                            self.refresh_apps();
+                        } else if tab == Tab::Tools && self.port_forwards.is_empty() && !self.port_forwards_loading {
+                            self.refresh_port_forwards();
+                        }
+                    }
+                    ui.add_space(2.0);
+                }
+
+                ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+                    let sign = if self.show_cli_preview { "−" } else { "+" };
+                    let r = Frame::none()
+                        .fill(BG_MAIN)
+                        .stroke(Stroke::new(1.0_f32, BORDER))
+                        .rounding(Rounding::same(5.0))
+                        .inner_margin(Margin::symmetric(10.0, 6.0))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("CLI Preview").size(12.0).color(TEXT_MUTED));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(RichText::new(sign).monospace().size(13.0).color(TEXT_MUTED));
+                                });
+                            });
+                        })
+                        .response
+                        .interact(egui::Sense::click());
+                    if r.clicked() {
+                        self.show_cli_preview = !self.show_cli_preview;
+                    }
+                });
+            });
+
+        egui::CentralPanel::default()
+            .frame(Frame::none().fill(BG_MAIN).inner_margin(Margin::symmetric(24.0, 18.0)))
+            .show(ctx, |ui| match self.tab {
+                Tab::Devices => self.ui_devices(ui),
+                Tab::Install => self.ui_install(ui),
+                Tab::Apps => self.ui_apps(ui),
+                Tab::Logcat => self.ui_logcat(ui),
+                Tab::Tools => self.ui_tools(ui),
+                Tab::Doctor => self.ui_doctor(ui),
+            });
+
+        if self.show_palette {
+            self.ui_palette(ctx);
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.stop_logs();
+        self.save_config();
+    }
+}
+
+pub(super) fn level_toggle(ui: &mut egui::Ui, label: &str, active: &mut bool, color: Color32) {
+    let text = if *active {
+        RichText::new(label).monospace().strong().size(11.5).color(color)
+    } else {
+        RichText::new(label).monospace().size(11.5).color(TEXT_MUTED)
+    };
+    let btn = egui::Button::new(text)
+        .fill(if *active { BG_CARD } else { BG_MAIN })
+        .stroke(Stroke::new(1.0_f32, if *active { color } else { BORDER }));
+    if ui.add(btn).clicked() {
+        *active = !*active;
+    }
+}
+
+pub(super) fn banner(
+    ui: &mut egui::Ui,
+    bg: Color32,
+    border: Color32,
+    accent: Color32,
+    tag: &str,
+    msg: &str,
+) {
+    Frame::none()
+        .fill(bg)
+        .stroke(Stroke::new(1.0_f32, border))
+        .rounding(Rounding::same(5.0))
+        .inner_margin(Margin::symmetric(12.0, 10.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(tag).monospace().strong().size(12.0).color(accent));
+                ui.label(RichText::new(msg).size(12.5).color(TEXT_PRI));
+            });
+        });
+}

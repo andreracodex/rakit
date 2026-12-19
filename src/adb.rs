@@ -559,11 +559,345 @@ pub fn uninstall_app(adb: &Path, serial: &str, app_id: &str) -> Result<String, R
     Ok(out.trim().to_string())
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeviceDetails {
+    pub serial: String,
+    pub model: String,
+    pub manufacturer: String,
+    pub android_version: String,
+    pub sdk_version: String,
+    pub abi: String,
+    pub resolution: String,
+    pub density: String,
+    pub wifi_ip: Option<String>,
+    pub battery_level: Option<String>,
+}
+
+pub fn parse_wm_size(output: &str) -> Option<String> {
+    let mut physical = None;
+    let mut override_size = None;
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Override size:") {
+            override_size = Some(rest.trim().to_string());
+        } else if let Some(rest) = trimmed.strip_prefix("Physical size:") {
+            physical = Some(rest.trim().to_string());
+        }
+    }
+    override_size.or(physical)
+}
+
+pub fn parse_wm_density(output: &str) -> Option<String> {
+    let mut physical = None;
+    let mut override_density = None;
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Override density:") {
+            override_density = Some(format!("{} dpi", rest.trim()));
+        } else if let Some(rest) = trimmed.strip_prefix("Physical density:") {
+            physical = Some(format!("{} dpi", rest.trim()));
+        }
+    }
+    override_density.or(physical)
+}
+
+pub fn parse_wlan_ip(output: &str) -> Option<String> {
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("inet ") {
+            if let Some(cidr) = rest.split_whitespace().next() {
+                let ip = cidr.split('/').next().unwrap_or(cidr).trim();
+                if !ip.is_empty() {
+                    return Some(ip.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn parse_battery_level(output: &str) -> Option<String> {
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("level:") {
+            let val = rest.trim();
+            if !val.is_empty() {
+                return Some(format!("{}%", val));
+            }
+        }
+    }
+    None
+}
+
+fn get_prop(adb: &Path, serial: &str, key: &str) -> String {
+    run_capture(adb, &["-s", serial, "shell", "getprop", key], key)
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+pub fn fetch_device_details(adb: &Path, serial: &str) -> Result<DeviceDetails, RakitError> {
+    let model = get_prop(adb, serial, "ro.product.model");
+    let manufacturer = get_prop(adb, serial, "ro.product.manufacturer");
+    let android_version = get_prop(adb, serial, "ro.build.version.release");
+    let sdk_version = get_prop(adb, serial, "ro.build.version.sdk");
+    let abi = get_prop(adb, serial, "ro.product.cpu.abi");
+
+    let resolution = run_capture(adb, &["-s", serial, "shell", "wm", "size"], "wm size")
+        .ok()
+        .and_then(|o| parse_wm_size(&o))
+        .unwrap_or_else(|| "-".to_string());
+
+    let density = run_capture(adb, &["-s", serial, "shell", "wm", "density"], "wm density")
+        .ok()
+        .and_then(|o| parse_wm_density(&o))
+        .unwrap_or_else(|| "-".to_string());
+
+    let wifi_ip = run_capture(
+        adb,
+        &["-s", serial, "shell", "ip", "-f", "inet", "addr", "show", "wlan0"],
+        "wlan0 ip",
+    )
+    .ok()
+    .and_then(|o| parse_wlan_ip(&o));
+
+    let battery_level = run_capture(
+        adb,
+        &["-s", serial, "shell", "dumpsys", "battery"],
+        "dumpsys battery",
+    )
+    .ok()
+    .and_then(|o| parse_battery_level(&o));
+
+    Ok(DeviceDetails {
+        serial: serial.to_string(),
+        model,
+        manufacturer,
+        android_version,
+        sdk_version,
+        abi,
+        resolution,
+        density,
+        wifi_ip,
+        battery_level,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForwardDirection {
+    Reverse,
+    Forward,
+}
+
+impl ForwardDirection {
+    pub fn as_cmd(&self) -> &'static str {
+        match self {
+            ForwardDirection::Reverse => "reverse",
+            ForwardDirection::Forward => "forward",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortForwardRule {
+    pub direction: ForwardDirection,
+    pub first: String,
+    pub second: String,
+}
+
+pub fn parse_forward_list(output: &str, direction: ForwardDirection) -> Vec<PortForwardRule> {
+    let mut rules = Vec::new();
+    for line in output.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() >= 3 {
+            rules.push(PortForwardRule {
+                direction,
+                first: parts[1].to_string(),
+                second: parts[2].to_string(),
+            });
+        }
+    }
+    rules
+}
+
+pub fn list_port_forwards(adb: &Path, serial: &str) -> Result<Vec<PortForwardRule>, RakitError> {
+    let rev_out = run_capture(
+        adb,
+        &["-s", serial, "reverse", "--list"],
+        "membaca daftar adb reverse",
+    )?;
+    let fwd_out = run_capture(
+        adb,
+        &["-s", serial, "forward", "--list"],
+        "membaca daftar adb forward",
+    )?;
+
+    let mut rules = parse_forward_list(&rev_out, ForwardDirection::Reverse);
+    rules.extend(parse_forward_list(&fwd_out, ForwardDirection::Forward));
+    Ok(rules)
+}
+
+pub fn add_port_forward(
+    adb: &Path,
+    serial: &str,
+    direction: ForwardDirection,
+    first: &str,
+    second: &str,
+) -> Result<(), RakitError> {
+    let cmd = direction.as_cmd();
+    run_capture(
+        adb,
+        &["-s", serial, cmd, first, second],
+        &format!("menambah {} {} -> {}", cmd, first, second),
+    )?;
+    Ok(())
+}
+
+pub fn remove_port_forward(
+    adb: &Path,
+    serial: &str,
+    direction: ForwardDirection,
+    first: &str,
+) -> Result<(), RakitError> {
+    let cmd = direction.as_cmd();
+    run_capture(
+        adb,
+        &["-s", serial, cmd, "--remove", first],
+        &format!("menghapus {} {}", cmd, first),
+    )?;
+    Ok(())
+}
+
+pub fn remove_all_port_forwards(
+    adb: &Path,
+    serial: &str,
+    direction: ForwardDirection,
+) -> Result<(), RakitError> {
+    let cmd = direction.as_cmd();
+    run_capture(
+        adb,
+        &["-s", serial, cmd, "--remove-all"],
+        &format!("menghapus semua {}", cmd),
+    )?;
+    Ok(())
+}
+
+pub fn send_deep_link(
+    adb: &Path,
+    serial: &str,
+    uri: &str,
+    package: Option<&str>,
+) -> Result<String, RakitError> {
+    let mut args = vec![
+        "-s",
+        serial,
+        "shell",
+        "am",
+        "start",
+        "-W",
+        "-a",
+        "android.intent.action.VIEW",
+        "-d",
+        uri,
+    ];
+    if let Some(pkg) = package.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push(pkg);
+    }
+    let out = run_capture(adb, &args, &format!("mengirim deep link {}", uri))?;
+    Ok(out.trim().to_string())
+}
+
+pub fn send_custom_intent(
+    adb: &Path,
+    serial: &str,
+    action: &str,
+    data_uri: Option<&str>,
+    package: Option<&str>,
+    component: Option<&str>,
+) -> Result<String, RakitError> {
+    let mut args = vec!["-s", serial, "shell", "am", "start", "-W"];
+    let action_trimmed = action.trim();
+    if !action_trimmed.is_empty() {
+        args.push("-a");
+        args.push(action_trimmed);
+    }
+    if let Some(uri) = data_uri.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("-d");
+        args.push(uri);
+    }
+    if let Some(comp) = component.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("-n");
+        args.push(comp);
+    } else if let Some(pkg) = package.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push(pkg);
+    }
+    let out = run_capture(adb, &args, "mengirim intent")?;
+    Ok(out.trim().to_string())
+}
+
+pub fn start_screenrecord_process(
+    adb: &Path,
+    serial: &str,
+    remote_path: &str,
+    time_limit_secs: Option<u32>,
+) -> Result<std::process::Child, RakitError> {
+    let mut cmd = Command::new(adb);
+    cmd.args(["-s", serial, "shell", "screenrecord"]);
+    if let Some(secs) = time_limit_secs {
+        cmd.args(["--time-limit", &secs.to_string()]);
+    }
+    cmd.arg(remote_path);
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd.spawn()
+        .map_err(|e| RakitError::AdbExec("adb shell screenrecord".to_string(), e))
+}
+
+pub fn stop_screenrecord_on_device(adb: &Path, serial: &str) {
+    let _ = Command::new(adb)
+        .args(["-s", serial, "shell", "pkill", "-2", "screenrecord"])
+        .output();
+}
+
+pub fn pull_and_remove_remote_file(
+    adb: &Path,
+    serial: &str,
+    remote_path: &str,
+    local_dest: &Path,
+) -> Result<(), RakitError> {
+    let dest_str = local_dest.to_string_lossy().to_string();
+    run_capture(
+        adb,
+        &["-s", serial, "pull", remote_path, &dest_str],
+        "mengunduh rekaman layar",
+    )?;
+    let _ = run_capture(
+        adb,
+        &["-s", serial, "shell", "rm", "-f", remote_path],
+        "membersihkan file sementara rekaman",
+    );
+    Ok(())
+}
+
+pub fn is_crash_line(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower.contains("fatal exception")
+        || lower.contains("androidruntime: fatal")
+        || lower.contains("caused by:")
+        || lower.contains("sigsegv")
+        || lower.contains("sigabrt")
+        || lower.contains("anr in ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        find_adb, is_signature_mismatch, parse_log_level, parse_packages_output,
-        platform_tools_download_url, LogLevel,
+        find_adb, is_crash_line, is_signature_mismatch, parse_battery_level, parse_forward_list,
+        parse_log_level, parse_packages_output, parse_wlan_ip, parse_wm_density, parse_wm_size,
+        platform_tools_download_url, ForwardDirection, LogLevel, PortForwardRule,
     };
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -647,5 +981,58 @@ package:com.alpha.app
             args,
             vec!["-s", "emulator-5554", "install", "-r", "-d", "-g", "app.apk"]
         );
+    }
+
+    #[test]
+    fn parses_device_detail_outputs() {
+        assert_eq!(
+            parse_wm_size("Physical size: 1080x2400\nOverride size: 720x1600\n"),
+            Some("720x1600".to_string())
+        );
+        assert_eq!(
+            parse_wm_size("Physical size: 1080x2400\n"),
+            Some("1080x2400".to_string())
+        );
+        assert_eq!(
+            parse_wm_density("Physical density: 420\n"),
+            Some("420 dpi".to_string())
+        );
+        assert_eq!(
+            parse_wlan_ip("    inet 192.168.1.45/24 brd 192.168.1.255 scope global wlan0\n"),
+            Some("192.168.1.45".to_string())
+        );
+        assert_eq!(
+            parse_battery_level("  AC powered: false\n  level: 87\n  scale: 100\n"),
+            Some("87%".to_string())
+        );
+    }
+
+    #[test]
+    fn parses_forward_and_reverse_lists() {
+        let raw = "emulator-5554 tcp:8080 tcp:8080\nemulator-5554 tcp:3000 tcp:3000\n";
+        let rules = parse_forward_list(raw, ForwardDirection::Reverse);
+        assert_eq!(
+            rules,
+            vec![
+                PortForwardRule {
+                    direction: ForwardDirection::Reverse,
+                    first: "tcp:8080".to_string(),
+                    second: "tcp:8080".to_string(),
+                },
+                PortForwardRule {
+                    direction: ForwardDirection::Reverse,
+                    first: "tcp:3000".to_string(),
+                    second: "tcp:3000".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn detects_crash_lines() {
+        assert!(is_crash_line("04-12 10:00:00.123 123 123 E AndroidRuntime: FATAL EXCEPTION: main"));
+        assert!(is_crash_line("Caused by: java.lang.NullPointerException"));
+        assert!(is_crash_line("ANR in com.example.app"));
+        assert!(!is_crash_line("04-12 10:00:00.123 123 123 I MyApp: started"));
     }
 }
