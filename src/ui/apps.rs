@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::thread;
 
 use eframe::egui::{self, Align, Color32, FontId, Frame, Layout, Margin, RichText, Rounding, Stroke, TextEdit};
@@ -171,6 +172,7 @@ impl RakitApp {
             .collect();
 
         let mut start_logcat_pkg: Option<String> = None;
+        let mut extract_apk_pkg: Option<String> = None;
         let mut pending_action: Option<(AppAction, String)> = None;
 
         Frame::none()
@@ -248,6 +250,12 @@ impl RakitApp {
                                                 pending_action =
                                                     Some((AppAction::Launch, pkg.clone()));
                                             }
+                                            if ui
+                                                .button(t(self.lang, "Ekstrak APK", "Extract APK"))
+                                                .clicked()
+                                            {
+                                                extract_apk_pkg = Some(pkg.clone());
+                                            }
                                             if ui.button("Logcat").clicked() {
                                                 start_logcat_pkg = Some(pkg.clone());
                                             }
@@ -265,8 +273,45 @@ impl RakitApp {
             self.tab = Tab::Logcat;
             self.start_logs();
         }
+        if let Some(pkg) = extract_apk_pkg {
+            if let Some(dest) = rfd::FileDialog::new()
+                .add_filter("Android APK", &["apk"])
+                .set_file_name(format!("{}.apk", pkg))
+                .save_file()
+            {
+                self.run_extract_apk(pkg, dest);
+            }
+        }
         if let Some((act, pkg)) = pending_action {
             self.run_app_action(act, pkg);
         }
+    }
+
+    fn run_extract_apk(&mut self, app_id: String, dest: PathBuf) {
+        let dev = match select_device(&self.devices, self.selected_serial.as_deref(), "extract") {
+            Ok(d) => d.clone(),
+            Err(e) => {
+                self.apps_action_result = Some(Err(e.to_string()));
+                return;
+            }
+        };
+        self.apps_action_result = None;
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        let custom_adb = self.custom_adb_path.clone();
+        thread::spawn(move || {
+            let res = adb::find_adb(custom_adb.as_deref())
+                .and_then(|adb| {
+                    adb::extract_app_apk(&adb, &dev.serial, &app_id, &dest)?;
+                    Ok(format!(
+                        "APK '{}' diekstrak ke {}.",
+                        app_id,
+                        dest.display()
+                    ))
+                })
+                .map_err(|e| e.to_string());
+            let _ = tx.send(BgMsg::AppActionDone(res, false));
+            ctx.request_repaint();
+        });
     }
 }

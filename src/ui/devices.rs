@@ -85,7 +85,7 @@ impl RakitApp {
         }
         self.device_tool_busy = true;
         self.device_tool_result = None;
-        self.push_wireless_history(&addr);
+        self.save_config();
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         let custom_adb = self.custom_adb_path.clone();
@@ -101,7 +101,7 @@ impl RakitApp {
     pub(super) fn run_wireless_disconnect(&mut self) {
         self.device_tool_busy = true;
         self.device_tool_result = None;
-        self.push_wireless_history(&addr);
+        self.save_config();
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         let custom_adb = self.custom_adb_path.clone();
@@ -124,7 +124,7 @@ impl RakitApp {
     pub(super) fn run_screenshot(&mut self, serial: String, dest: PathBuf) {
         self.device_tool_busy = true;
         self.device_tool_result = None;
-        self.push_wireless_history(&addr);
+        self.save_config();
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         let custom_adb = self.custom_adb_path.clone();

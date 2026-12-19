@@ -1,6 +1,7 @@
 mod apps;
 mod devices;
 mod doctor;
+mod files;
 mod install;
 mod logcat;
 mod tools;
@@ -18,7 +19,7 @@ use eframe::egui::{
     Vec2,
 };
 
-use crate::adb::{self, DeviceDetails, ForwardDirection, PortForwardRule};
+use crate::adb::{self, DeviceDetails, ForwardDirection, PortForwardRule, RemoteFileEntry};
 use crate::config::{Lang, RakitConfig};
 use crate::device::Device;
 use crate::pattern::RegexMatcher;
@@ -58,6 +59,7 @@ pub(super) enum Tab {
     Install,
     Apps,
     Logcat,
+    Files,
     Tools,
     Doctor,
 }
@@ -89,6 +91,8 @@ pub(super) enum BgMsg {
     AppActionDone(Result<String, String>, bool),
     PortForwardsDone(Result<Vec<PortForwardRule>, String>),
     ToolActionDone(Result<String, String>, bool),
+    FilesDone(Result<Vec<RemoteFileEntry>, String>),
+    FileActionDone(Result<String, String>, bool),
     LogLine(LogEntry),
     LogStatus(Option<u32>, String),
     LogStopped(Option<String>),
@@ -230,6 +234,14 @@ pub(super) struct RakitApp {
     pub(super) input_text: String,
     pub(super) tools_result: Option<Result<String, String>>,
     pub(super) tools_busy: bool,
+
+    pub(super) files_path: String,
+    pub(super) files_entries: Vec<RemoteFileEntry>,
+    pub(super) files_loading: bool,
+    pub(super) files_busy: bool,
+    pub(super) files_error: Option<String>,
+    pub(super) files_action_result: Option<Result<String, String>>,
+    pub(super) confirm_delete_file: Option<String>,
 }
 
 impl RakitApp {
@@ -316,6 +328,13 @@ impl RakitApp {
             input_text: String::new(),
             tools_result: None,
             tools_busy: false,
+            files_path: "/sdcard".to_string(),
+            files_entries: Vec::new(),
+            files_loading: false,
+            files_busy: false,
+            files_error: None,
+            files_action_result: None,
+            confirm_delete_file: None,
         };
         app.refresh_doctor();
         app.refresh_devices();
@@ -443,6 +462,23 @@ impl RakitApp {
                         self.refresh_port_forwards();
                     }
                 }
+                BgMsg::FilesDone(res) => {
+                    self.files_loading = false;
+                    match res {
+                        Ok(entries) => {
+                            self.files_entries = entries;
+                            self.files_error = None;
+                        }
+                        Err(e) => self.files_error = Some(e),
+                    }
+                }
+                BgMsg::FileActionDone(res, should_refresh) => {
+                    self.files_busy = false;
+                    self.files_action_result = Some(res);
+                    if should_refresh {
+                        self.refresh_files();
+                    }
+                }
                 BgMsg::LogLine(entry) => {
                     if self.log_lines.len() >= MAX_LOG_LINES {
                         self.log_lines.pop_front();
@@ -501,6 +537,13 @@ impl RakitApp {
                     };
                     format!("rakit{} logs {}", serial_flag, app)
                 }
+            }
+            Tab::Files => {
+                format!(
+                    "adb{} shell ls -la {}",
+                    serial_flag,
+                    self.files_path.trim()
+                )
             }
             Tab::Tools => {
                 if !self.deeplink_uri.trim().is_empty() {
@@ -606,9 +649,10 @@ impl RakitApp {
                     (t(self.lang, "Pasang APK — install -r ke perangkat", "Install APK — install -r to device"), 1),
                     (t(self.lang, "Aplikasi — kelola paket terpasang", "Apps — manage installed packages"), 2),
                     (t(self.lang, "Logcat — stream log aplikasi", "Logcat — stream app logs"), 3),
-                    (t(self.lang, "Alat — port forwarding & deep link", "Tools — port forwarding & deep link"), 4),
-                    (t(self.lang, "Doctor — cek ADB & server", "Doctor — check ADB & server"), 5),
-                    (t(self.lang, "Muat ulang perangkat (adb devices -l)", "Refresh devices (adb devices -l)"), 6),
+                    (t(self.lang, "Berkas — jelajah file perangkat", "Files — browse device files"), 4),
+                    (t(self.lang, "Alat — port forwarding & deep link", "Tools — port forwarding & deep link"), 5),
+                    (t(self.lang, "Doctor — cek ADB & server", "Doctor — check ADB & server"), 6),
+                    (t(self.lang, "Muat ulang perangkat (adb devices -l)", "Refresh devices (adb devices -l)"), 7),
                 ];
 
                 for (label, id) in actions {
@@ -627,11 +671,17 @@ impl RakitApp {
                             }
                             3 => self.tab = Tab::Logcat,
                             4 => {
+                                self.tab = Tab::Files;
+                                if self.files_entries.is_empty() && !self.files_loading {
+                                    self.refresh_files();
+                                }
+                            }
+                            5 => {
                                 self.tab = Tab::Tools;
                                 self.refresh_port_forwards();
                             }
-                            5 => self.tab = Tab::Doctor,
-                            6 => self.refresh_devices(),
+                            6 => self.tab = Tab::Doctor,
+                            7 => self.refresh_devices(),
                             _ => {}
                         }
                         self.show_palette = false;
@@ -661,6 +711,51 @@ impl eframe::App for RakitApp {
         if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::K)) {
             self.show_palette = !self.show_palette;
             self.palette_query.clear();
+        }
+        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::R)) {
+            match self.tab {
+                Tab::Devices => self.refresh_devices(),
+                Tab::Apps => self.refresh_apps(),
+                Tab::Files => self.refresh_files(),
+                Tab::Tools => self.refresh_port_forwards(),
+                Tab::Doctor => self.refresh_doctor(),
+                Tab::Install | Tab::Logcat => {}
+            }
+        }
+        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::L)) && self.tab == Tab::Logcat {
+            self.log_lines.clear();
+        }
+        let tab_shortcut = ctx.input(|i| {
+            if !i.modifiers.ctrl {
+                return None;
+            }
+            if i.key_pressed(Key::Num1) {
+                Some(Tab::Devices)
+            } else if i.key_pressed(Key::Num2) {
+                Some(Tab::Install)
+            } else if i.key_pressed(Key::Num3) {
+                Some(Tab::Apps)
+            } else if i.key_pressed(Key::Num4) {
+                Some(Tab::Logcat)
+            } else if i.key_pressed(Key::Num5) {
+                Some(Tab::Files)
+            } else if i.key_pressed(Key::Num6) {
+                Some(Tab::Tools)
+            } else if i.key_pressed(Key::Num7) {
+                Some(Tab::Doctor)
+            } else {
+                None
+            }
+        });
+        if let Some(target) = tab_shortcut {
+            self.tab = target;
+            if target == Tab::Apps && self.apps.is_empty() && !self.apps_loading {
+                self.refresh_apps();
+            } else if target == Tab::Files && self.files_entries.is_empty() && !self.files_loading {
+                self.refresh_files();
+            } else if target == Tab::Tools && self.port_forwards.is_empty() && !self.port_forwards_loading {
+                self.refresh_port_forwards();
+            }
         }
 
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
@@ -828,6 +923,7 @@ impl eframe::App for RakitApp {
                     (Tab::Install, t(self.lang, "Pasang APK", "Install APK"), None),
                     (Tab::Apps, t(self.lang, "Aplikasi", "Apps"), None),
                     (Tab::Logcat, "Logcat", None),
+                    (Tab::Files, t(self.lang, "Berkas", "Files"), None),
                     (Tab::Tools, t(self.lang, "Alat", "Tools"), None),
                     (Tab::Doctor, "Doctor", None),
                 ];
@@ -862,6 +958,8 @@ impl eframe::App for RakitApp {
                         self.tab = tab;
                         if tab == Tab::Apps && self.apps.is_empty() && !self.apps_loading {
                             self.refresh_apps();
+                        } else if tab == Tab::Files && self.files_entries.is_empty() && !self.files_loading {
+                            self.refresh_files();
                         } else if tab == Tab::Tools && self.port_forwards.is_empty() && !self.port_forwards_loading {
                             self.refresh_port_forwards();
                         }
@@ -900,6 +998,7 @@ impl eframe::App for RakitApp {
                 Tab::Install => self.ui_install(ui),
                 Tab::Apps => self.ui_apps(ui),
                 Tab::Logcat => self.ui_logcat(ui),
+                Tab::Files => self.ui_files(ui),
                 Tab::Tools => self.ui_tools(ui),
                 Tab::Doctor => self.ui_doctor(ui),
             });

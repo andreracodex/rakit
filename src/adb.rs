@@ -997,6 +997,159 @@ pub fn launch_scrcpy(scrcpy: &Path, serial: &str) -> Result<(), RakitError> {
     Ok(())
 }
 
+pub fn parse_pm_path(output: &str) -> Option<String> {
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("package:") {
+            let p = rest.trim();
+            if !p.is_empty() {
+                return Some(p.to_string());
+            }
+        }
+    }
+    None
+}
+
+pub fn extract_app_apk(
+    adb: &Path,
+    serial: &str,
+    app_id: &str,
+    dest: &Path,
+) -> Result<(), RakitError> {
+    let out = run_capture(
+        adb,
+        &["-s", serial, "shell", "pm", "path", app_id],
+        &format!("mencari path APK {}", app_id),
+    )?;
+    let remote_apk = parse_pm_path(&out).ok_or_else(|| RakitError::AdbCommandFailed {
+        context: format!("mencari path APK {}", app_id),
+        detail: format!("Path APK untuk '{}' tidak ditemukan:\n{}", app_id, out.trim()),
+    })?;
+    let dest_str = dest.to_string_lossy().to_string();
+    run_capture(
+        adb,
+        &["-s", serial, "pull", &remote_apk, &dest_str],
+        &format!("mengekstrak APK {}", app_id),
+    )?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteFileEntry {
+    pub name: String,
+    pub is_dir: bool,
+    pub size: String,
+}
+
+pub fn parse_ls_la(output: &str) -> Vec<RemoteFileEntry> {
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("total ") {
+            continue;
+        }
+        let first = trimmed.chars().next().unwrap_or(' ');
+        if !matches!(first, 'd' | '-' | 'l') {
+            continue;
+        }
+        let is_dir = first == 'd' || first == 'l';
+        // Format ls -la di Android (toybox): perms links owner group size date time name...
+        let parts: Vec<&str> = trimmed.split_whitespace().collect();
+        if parts.len() < 8 {
+            continue;
+        }
+        let size = if is_dir {
+            "-".to_string()
+        } else {
+            parts[4].to_string()
+        };
+        let raw_name = parts[7..].join(" ");
+        let name = if first == 'l' {
+            raw_name
+                .split(" -> ")
+                .next()
+                .unwrap_or(&raw_name)
+                .to_string()
+        } else {
+            raw_name
+        };
+        if name == "." || name == ".." || name.is_empty() {
+            continue;
+        }
+        let entry = RemoteFileEntry { name, is_dir, size };
+        if is_dir {
+            dirs.push(entry);
+        } else {
+            files.push(entry);
+        }
+    }
+    dirs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    files.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    dirs.extend(files);
+    dirs
+}
+
+pub fn list_remote_files(
+    adb: &Path,
+    serial: &str,
+    remote_dir: &str,
+) -> Result<Vec<RemoteFileEntry>, RakitError> {
+    let out = run_capture(
+        adb,
+        &["-s", serial, "shell", "ls", "-la", remote_dir],
+        &format!("membaca direktori {}", remote_dir),
+    )?;
+    Ok(parse_ls_la(&out))
+}
+
+pub fn push_file(
+    adb: &Path,
+    serial: &str,
+    local_path: &Path,
+    remote_dest: &str,
+) -> Result<(), RakitError> {
+    let local_str = local_path.to_string_lossy().to_string();
+    run_capture(
+        adb,
+        &["-s", serial, "push", &local_str, remote_dest],
+        &format!("mengunggah {} ke {}", local_path.display(), remote_dest),
+    )?;
+    Ok(())
+}
+
+pub fn pull_file(
+    adb: &Path,
+    serial: &str,
+    remote_path: &str,
+    local_dest: &Path,
+) -> Result<(), RakitError> {
+    let dest_str = local_dest.to_string_lossy().to_string();
+    run_capture(
+        adb,
+        &["-s", serial, "pull", remote_path, &dest_str],
+        &format!("mengunduh {}", remote_path),
+    )?;
+    Ok(())
+}
+
+pub fn remove_remote_path(
+    adb: &Path,
+    serial: &str,
+    remote_path: &str,
+    is_dir: bool,
+) -> Result<(), RakitError> {
+    let mut args = vec!["-s", serial, "shell", "rm"];
+    if is_dir {
+        args.push("-rf");
+    } else {
+        args.push("-f");
+    }
+    args.push(remote_path);
+    run_capture(adb, &args, &format!("menghapus {}", remote_path))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1146,6 +1299,38 @@ package:com.alpha.app
         assert_eq!(
             super::escape_adb_input_text("hello world! & test=1"),
             r"hello%sworld!%s\&%stest=1"
+        );
+    }
+
+    #[test]
+    fn parses_pm_path_and_ls_la() {
+        assert_eq!(
+            super::parse_pm_path("package:/data/app/~~abc/com.example-1/base.apk\n"),
+            Some("/data/app/~~abc/com.example-1/base.apk".to_string())
+        );
+
+        let ls_out = "\
+total 16
+drwxrwx--- 2 root everybody 4096 2026-12-19 10:00 .
+drwxrwx--- 2 root everybody 4096 2026-12-19 10:00 ..
+drwxrwx--- 2 root everybody 4096 2026-12-19 10:00 Download
+-rw-rw---- 1 root everybody 1024 2026-12-19 10:05 notes.txt
+";
+        let entries = super::parse_ls_la(ls_out);
+        assert_eq!(
+            entries,
+            vec![
+                super::RemoteFileEntry {
+                    name: "Download".to_string(),
+                    is_dir: true,
+                    size: "-".to_string(),
+                },
+                super::RemoteFileEntry {
+                    name: "notes.txt".to_string(),
+                    is_dir: false,
+                    size: "1024".to_string(),
+                },
+            ]
         );
     }
 }

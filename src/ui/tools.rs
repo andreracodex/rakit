@@ -172,6 +172,63 @@ impl RakitApp {
         });
     }
 
+    fn run_send_input_text(&mut self) {
+        let text = self.input_text.clone();
+        if text.is_empty() {
+            return;
+        }
+        let dev = match select_device(&self.devices, self.selected_serial.as_deref(), "input text") {
+            Ok(d) => d.clone(),
+            Err(e) => {
+                self.tools_result = Some(Err(e.to_string()));
+                return;
+            }
+        };
+        self.tools_busy = true;
+        self.tools_result = None;
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        let custom_adb = self.custom_adb_path.clone();
+        thread::spawn(move || {
+            let res = adb::find_adb(custom_adb.as_deref())
+                .and_then(|p| {
+                    adb::send_input_text(&p, &dev.serial, &text)?;
+                    Ok(format!("Teks dikirim ke {}.", dev.serial))
+                })
+                .map_err(|e| e.to_string());
+            let _ = tx.send(BgMsg::ToolActionDone(res, false));
+            ctx.request_repaint();
+        });
+    }
+
+    fn run_dev_toggle<F>(&mut self, ok_msg: String, op: F)
+    where
+        F: FnOnce(&std::path::Path, &str) -> Result<(), crate::error::RakitError> + Send + 'static,
+    {
+        let dev = match select_device(&self.devices, self.selected_serial.as_deref(), "shell") {
+            Ok(d) => d.clone(),
+            Err(e) => {
+                self.tools_result = Some(Err(e.to_string()));
+                return;
+            }
+        };
+        self.tools_busy = true;
+        self.tools_result = None;
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        let custom_adb = self.custom_adb_path.clone();
+        thread::spawn(move || {
+            let res = adb::find_adb(custom_adb.as_deref())
+                .and_then(|p| {
+                    op(&p, &dev.serial)?;
+                    Ok(ok_msg)
+                })
+                .map_err(|e| e.to_string());
+            let _ = tx.send(BgMsg::ToolActionDone(res, false));
+            ctx.request_repaint();
+        });
+    }
+
     pub(super) fn ui_tools(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
@@ -225,6 +282,7 @@ impl RakitApp {
             ui.add_space(12.0);
         }
 
+        egui::ScrollArea::vertical().show(ui, |ui| {
         // Card 1: Port Forwarding
         Frame::none()
             .fill(BG_PANEL)
@@ -431,6 +489,162 @@ impl RakitApp {
                     }
                 });
             });
+
+        ui.add_space(14.0);
+
+        // Card 3: Input Text
+        Frame::none()
+            .fill(BG_PANEL)
+            .stroke(Stroke::new(1.0_f32, BORDER))
+            .rounding(Rounding::same(6.0))
+            .inner_margin(Margin::symmetric(14.0, 12.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(t(
+                        self.lang,
+                        "Kirim Teks ke Perangkat (adb shell input text)",
+                        "Send Text to Device (adb shell input text)",
+                    ))
+                    .strong()
+                    .size(14.0)
+                    .color(TEXT_PRI),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let resp = ui.add(
+                        TextEdit::singleline(&mut self.input_text)
+                            .hint_text(t(
+                                self.lang,
+                                "Ketik teks/URL/password lalu tekan Enter atau klik Kirim...",
+                                "Type text/URL/password then press Enter or click Send...",
+                            ))
+                            .font(FontId::monospace(12.0))
+                            .desired_width(ui.available_width() - 100.0),
+                    );
+                    let enter_pressed = resp.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if (enter_pressed
+                        || ui
+                            .add_enabled(
+                                !self.tools_busy,
+                                egui::Button::new(t(self.lang, "Kirim", "Send")),
+                            )
+                            .clicked())
+                        && !self.input_text.is_empty()
+                    {
+                        self.run_send_input_text();
+                    }
+                });
+            });
+
+        ui.add_space(14.0);
+
+        // Card 4: Developer Toggles
+        Frame::none()
+            .fill(BG_PANEL)
+            .stroke(Stroke::new(1.0_f32, BORDER))
+            .rounding(Rounding::same(6.0))
+            .inner_margin(Margin::symmetric(14.0, 12.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(t(self.lang, "Developer Toggles", "Developer Toggles"))
+                        .strong()
+                        .size(14.0)
+                        .color(TEXT_PRI),
+                );
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Dark Mode:").size(12.0).color(TEXT_MUTED));
+                    if ui
+                        .add_enabled(
+                            !self.tools_busy,
+                            egui::Button::new(t(self.lang, "Aktif", "On")),
+                        )
+                        .clicked()
+                    {
+                        let msg = t(self.lang, "Dark Mode diaktifkan.", "Dark Mode enabled.").to_string();
+                        self.run_dev_toggle(msg, |adb, s| adb::set_dark_mode(adb, s, true));
+                    }
+                    if ui
+                        .add_enabled(
+                            !self.tools_busy,
+                            egui::Button::new(t(self.lang, "Nonaktif", "Off")),
+                        )
+                        .clicked()
+                    {
+                        let msg = t(self.lang, "Dark Mode dinonaktifkan.", "Dark Mode disabled.").to_string();
+                        self.run_dev_toggle(msg, |adb, s| adb::set_dark_mode(adb, s, false));
+                    }
+
+                    ui.add_space(12.0);
+                    ui.label(RichText::new(t(self.lang, "Animasi:", "Animations:")).size(12.0).color(TEXT_MUTED));
+                    if ui
+                        .add_enabled(!self.tools_busy, egui::Button::new("0x"))
+                        .clicked()
+                    {
+                        let msg = t(self.lang, "Skala animasi diatur ke 0x.", "Animation scale set to 0x.").to_string();
+                        self.run_dev_toggle(msg, |adb, s| adb::set_animation_scale(adb, s, "0"));
+                    }
+                    if ui
+                        .add_enabled(!self.tools_busy, egui::Button::new("1x"))
+                        .clicked()
+                    {
+                        let msg = t(self.lang, "Skala animasi diatur ke 1x.", "Animation scale set to 1x.").to_string();
+                        self.run_dev_toggle(msg, |adb, s| adb::set_animation_scale(adb, s, "1"));
+                    }
+                });
+
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Layout Bounds:").size(12.0).color(TEXT_MUTED));
+                    if ui
+                        .add_enabled(
+                            !self.tools_busy,
+                            egui::Button::new(t(self.lang, "Tampilkan", "Show")),
+                        )
+                        .clicked()
+                    {
+                        let msg = t(self.lang, "Layout bounds ditampilkan.", "Layout bounds enabled.").to_string();
+                        self.run_dev_toggle(msg, |adb, s| adb::set_layout_bounds(adb, s, true));
+                    }
+                    if ui
+                        .add_enabled(
+                            !self.tools_busy,
+                            egui::Button::new(t(self.lang, "Sembunyikan", "Hide")),
+                        )
+                        .clicked()
+                    {
+                        let msg = t(self.lang, "Layout bounds disembunyikan.", "Layout bounds disabled.").to_string();
+                        self.run_dev_toggle(msg, |adb, s| adb::set_layout_bounds(adb, s, false));
+                    }
+
+                    ui.add_space(12.0);
+                    ui.label(RichText::new("Wi-Fi:").size(12.0).color(TEXT_MUTED));
+                    if ui
+                        .add_enabled(
+                            !self.tools_busy,
+                            egui::Button::new(t(self.lang, "Nyalakan", "Enable")),
+                        )
+                        .clicked()
+                    {
+                        let msg = t(self.lang, "Wi-Fi perangkat dinyalakan.", "Device Wi-Fi enabled.").to_string();
+                        self.run_dev_toggle(msg, |adb, s| adb::set_wifi_enabled(adb, s, true));
+                    }
+                    if ui
+                        .add_enabled(
+                            !self.tools_busy,
+                            egui::Button::new(t(self.lang, "Matikan", "Disable")),
+                        )
+                        .clicked()
+                    {
+                        let msg = t(self.lang, "Wi-Fi perangkat dimatikan.", "Device Wi-Fi disabled.").to_string();
+                        self.run_dev_toggle(msg, |adb, s| adb::set_wifi_enabled(adb, s, false));
+                    }
+                });
+            });
+        });
     }
 }
 

@@ -97,6 +97,15 @@ enum Commands {
         #[arg(long, short = 'p')]
         package: Option<String>,
     },
+
+    /// Ekstrak APK aplikasi terpasang dari perangkat ke berkas lokal
+    Extract {
+        /// Application ID (package name)
+        application_id: String,
+        /// Lokasi berkas APK keluaran
+        #[arg(value_name = "OUT.APK")]
+        output: Option<PathBuf>,
+    },
 }
 
 fn main() {
@@ -139,6 +148,10 @@ fn run(cli: Cli) -> Result<(), RakitError> {
         Some(Commands::Deeplink { uri, package }) => {
             cmd_deeplink(cli.serial.as_deref(), &uri, package.as_deref())
         }
+        Some(Commands::Extract {
+            application_id,
+            output,
+        }) => cmd_extract(cli.serial.as_deref(), &application_id, output.as_deref()),
     }
 }
 
@@ -282,5 +295,21 @@ fn cmd_deeplink(serial: Option<&str>, uri: &str, package: Option<&str>) -> Resul
     if !out.is_empty() {
         println!("{}", out);
     }
+    Ok(())
+}
+
+fn cmd_extract(
+    serial: Option<&str>,
+    app_id: &str,
+    output: Option<&std::path::Path>,
+) -> Result<(), RakitError> {
+    let adb = adb::find_adb(None)?;
+    let devices = adb::list_devices(&adb)?;
+    let dev = select_device(&devices, serial, &format!("extract {}", app_id))?;
+    let dest = output
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(format!("{}.apk", app_id)));
+    adb::extract_app_apk(&adb, &dev.serial, app_id, &dest)?;
+    println!("APK '{}' diekstrak ke {}", app_id, dest.display());
     Ok(())
 }
