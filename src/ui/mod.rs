@@ -19,7 +19,10 @@ use eframe::egui::{
     Vec2,
 };
 
-use crate::adb::{self, DeviceDetails, ForwardDirection, PortForwardRule, RemoteFileEntry};
+use crate::adb::{
+    self, DeviceDetails, ForwardDirection, LocalApkInfo, PackageInfo, PortForwardRule,
+    RemoteFileEntry,
+};
 use crate::config::{Lang, RakitConfig};
 use crate::device::Device;
 use crate::pattern::RegexMatcher;
@@ -32,6 +35,7 @@ pub(super) fn t(lang: Lang, id: &'static str, en: &'static str) -> &'static str 
 }
 
 pub(super) const MAX_LOG_LINES: usize = 4000;
+const LOGO_PNG: &[u8] = include_bytes!("../../screen/android-chrome-192x192.png");
 
 #[cfg(windows)]
 pub(super) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -87,8 +91,11 @@ pub(super) enum BgMsg {
     DeviceToolDone(Result<String, String>, bool),
     ScreenRecordDone(Result<String, String>),
     InstallDone(Result<String, String>),
+    LocalApkInfoDone(Result<LocalApkInfo, String>),
     AppsDone(Result<Vec<String>, String>),
     AppActionDone(Result<String, String>, bool),
+    PackageInfoDone(Result<PackageInfo, String>),
+    PermissionUpdated(String, Result<(), String>),
     PortForwardsDone(Result<Vec<PortForwardRule>, String>),
     ToolActionDone(Result<String, String>, bool),
     FilesDone(Result<Vec<RemoteFileEntry>, String>),
@@ -108,11 +115,17 @@ pub(super) struct DoctorState {
 }
 
 pub fn run_gui() -> eframe::Result<()> {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("rakit v0.1")
+        .with_inner_size([1060.0, 680.0])
+        .with_min_inner_size([840.0, 520.0]);
+
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(LOGO_PNG) {
+        viewport = viewport.with_icon(Arc::new(icon));
+    }
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("rakit v0.1")
-            .with_inner_size([1060.0, 680.0])
-            .with_min_inner_size([840.0, 520.0]),
+        viewport,
         ..Default::default()
     };
 
@@ -150,6 +163,7 @@ fn apply_theme(ctx: &egui::Context) {
 
 pub(super) struct RakitApp {
     pub(super) ctx: egui::Context,
+    pub(super) logo_texture: Option<egui::TextureHandle>,
     pub(super) tx: Sender<BgMsg>,
     pub(super) rx: Receiver<BgMsg>,
 
@@ -189,6 +203,9 @@ pub(super) struct RakitApp {
     pub(super) apk_allow_downgrade: bool,
     pub(super) apk_grant_permissions: bool,
     pub(super) apk_history: Vec<String>,
+    pub(super) split_apks: Vec<PathBuf>,
+    pub(super) local_apk_info: Option<Result<LocalApkInfo, String>>,
+    pub(super) local_apk_inspecting: bool,
     pub(super) installing: bool,
     pub(super) install_result: Option<Result<String, String>>,
 
@@ -199,6 +216,8 @@ pub(super) struct RakitApp {
     pub(super) apps_filter: String,
     pub(super) apps_action_result: Option<Result<String, String>>,
     pub(super) confirm_uninstall: Option<String>,
+    pub(super) selected_pkg_info: Option<PackageInfo>,
+    pub(super) pkg_info_loading: bool,
 
     pub(super) app_id: String,
     pub(super) log_lines: VecDeque<LogEntry>,
@@ -228,10 +247,12 @@ pub(super) struct RakitApp {
     pub(super) port_first: String,
     pub(super) port_second: String,
     pub(super) deeplink_uri: String,
+    pub(super) deeplink_history: Vec<String>,
     pub(super) deeplink_package: String,
     pub(super) intent_action: String,
     pub(super) intent_component: String,
     pub(super) input_text: String,
+    pub(super) battery_sim_level: u8,
     pub(super) tools_result: Option<Result<String, String>>,
     pub(super) tools_busy: bool,
 
@@ -246,11 +267,19 @@ pub(super) struct RakitApp {
 
 impl RakitApp {
     fn new(ctx: egui::Context) -> Self {
+        let logo_texture = eframe::icon_data::from_png_bytes(LOGO_PNG).ok().map(|icon| {
+            let color_image = egui::ColorImage::from_rgba_unmultiplied(
+                [icon.width as usize, icon.height as usize],
+                &icon.rgba,
+            );
+            ctx.load_texture("rakit_logo", color_image, egui::TextureOptions::LINEAR)
+        });
         let (tx, rx) = mpsc::channel();
         let cfg = RakitConfig::load();
         let initial_apk = cfg.apk_history.first().cloned().unwrap_or_default();
         let mut app = Self {
             ctx,
+            logo_texture,
             tx,
             rx,
             tab: Tab::Devices,
@@ -286,6 +315,9 @@ impl RakitApp {
             apk_allow_downgrade: cfg.apk_allow_downgrade,
             apk_grant_permissions: cfg.apk_grant_permissions,
             apk_history: cfg.apk_history,
+            split_apks: Vec::new(),
+            local_apk_info: None,
+            local_apk_inspecting: false,
             installing: false,
             install_result: None,
             apps: Vec::new(),
@@ -295,6 +327,8 @@ impl RakitApp {
             apps_filter: String::new(),
             apps_action_result: None,
             confirm_uninstall: None,
+            selected_pkg_info: None,
+            pkg_info_loading: false,
             app_id: cfg.app_id,
             log_lines: VecDeque::with_capacity(MAX_LOG_LINES),
             log_running: false,
@@ -322,10 +356,12 @@ impl RakitApp {
             port_first: "tcp:8080".to_string(),
             port_second: "tcp:8080".to_string(),
             deeplink_uri: String::new(),
+            deeplink_history: cfg.deeplink_history,
             deeplink_package: String::new(),
             intent_action: "android.intent.action.VIEW".to_string(),
             intent_component: String::new(),
             input_text: String::new(),
+            battery_sim_level: 50,
             tools_result: None,
             tools_busy: false,
             files_path: "/sdcard".to_string(),
@@ -357,8 +393,20 @@ impl RakitApp {
             log_auto_reconnect: self.log_auto_reconnect,
             apk_history: self.apk_history.clone(),
             wireless_history: self.wireless_history.clone(),
+            deeplink_history: self.deeplink_history.clone(),
         };
         cfg.save();
+    }
+
+    pub(super) fn push_deeplink_history(&mut self, uri: &str) {
+        let u = uri.trim().to_string();
+        if u.is_empty() {
+            return;
+        }
+        self.deeplink_history.retain(|x| x != &u);
+        self.deeplink_history.insert(0, u);
+        self.deeplink_history.truncate(5);
+        self.save_config();
     }
 
     pub(super) fn push_wireless_history(&mut self, addr: &str) {
@@ -432,6 +480,10 @@ impl RakitApp {
                     self.installing = false;
                     self.install_result = Some(res);
                 }
+                BgMsg::LocalApkInfoDone(res) => {
+                    self.local_apk_inspecting = false;
+                    self.local_apk_info = Some(res);
+                }
                 BgMsg::AppsDone(res) => {
                     self.apps_loading = false;
                     match res {
@@ -446,6 +498,19 @@ impl RakitApp {
                     self.apps_action_result = Some(res);
                     if should_refresh {
                         self.refresh_apps();
+                    }
+                }
+                BgMsg::PackageInfoDone(res) => {
+                    self.pkg_info_loading = false;
+                    match res {
+                        Ok(info) => self.selected_pkg_info = Some(info),
+                        Err(e) => self.apps_action_result = Some(Err(e)),
+                    }
+                }
+                BgMsg::PermissionUpdated(pkg, res) => {
+                    match res {
+                        Ok(()) => self.fetch_package_info(pkg),
+                        Err(e) => self.apps_action_result = Some(Err(e)),
                     }
                 }
                 BgMsg::PortForwardsDone(res) => {
@@ -785,6 +850,13 @@ impl eframe::App for RakitApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    if let Some(tex) = &self.logo_texture {
+                        ui.add(
+                            egui::Image::new(tex)
+                                .fit_to_exact_size(Vec2::splat(20.0))
+                                .rounding(Rounding::same(4.0)),
+                        );
+                    }
                     ui.label(RichText::new("rakit").strong().size(15.0).color(TEXT_PRI));
                     Frame::none()
                         .fill(BG_CARD)

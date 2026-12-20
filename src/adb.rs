@@ -1150,6 +1150,296 @@ pub fn remove_remote_path(
     Ok(())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppPermission {
+    pub name: String,
+    pub granted: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PackageInfo {
+    pub package_name: String,
+    pub version_name: String,
+    pub version_code: String,
+    pub target_sdk: String,
+    pub permissions: Vec<AppPermission>,
+}
+
+pub fn parse_dumpsys_package(package_name: &str, output: &str) -> PackageInfo {
+    let mut info = PackageInfo {
+        package_name: package_name.to_string(),
+        ..Default::default()
+    };
+    let mut in_runtime_perms = false;
+
+    for raw in output.lines() {
+        let trimmed = raw.trim();
+        if info.version_code.is_empty() {
+            if let Some(rest) = trimmed.strip_prefix("versionCode=") {
+                info.version_code = rest.split_whitespace().next().unwrap_or("").to_string();
+            }
+        }
+        if info.target_sdk.is_empty() {
+            if let Some(idx) = trimmed.find("targetSdk=") {
+                let rest = &trimmed[idx + "targetSdk=".len()..];
+                info.target_sdk = rest.split_whitespace().next().unwrap_or("").to_string();
+            }
+        }
+        if info.version_name.is_empty() {
+            if let Some(rest) = trimmed.strip_prefix("versionName=") {
+                info.version_name = rest.trim().to_string();
+            }
+        }
+
+        if trimmed.starts_with("runtime permissions:") {
+            in_runtime_perms = true;
+            continue;
+        }
+        if in_runtime_perms {
+            if let Some((perm, rest)) = trimmed.split_once(':') {
+                if perm.contains('.') {
+                    let granted = rest.contains("granted=true");
+                    if !info.permissions.iter().any(|p| p.name == perm) {
+                        info.permissions.push(AppPermission {
+                            name: perm.trim().to_string(),
+                            granted,
+                        });
+                    }
+                    continue;
+                }
+            }
+            if !trimmed.is_empty() && !trimmed.contains("granted=") {
+                in_runtime_perms = false;
+            }
+        }
+    }
+
+    info.permissions.sort_by(|a, b| a.name.cmp(&b.name));
+    info
+}
+
+pub fn fetch_package_info(
+    adb: &Path,
+    serial: &str,
+    app_id: &str,
+) -> Result<PackageInfo, RakitError> {
+    let out = run_capture(
+        adb,
+        &["-s", serial, "shell", "dumpsys", "package", app_id],
+        &format!("membaca info paket {}", app_id),
+    )?;
+    Ok(parse_dumpsys_package(app_id, &out))
+}
+
+pub fn set_app_permission(
+    adb: &Path,
+    serial: &str,
+    app_id: &str,
+    permission: &str,
+    grant: bool,
+) -> Result<(), RakitError> {
+    let sub = if grant { "grant" } else { "revoke" };
+    run_capture(
+        adb,
+        &["-s", serial, "shell", "pm", sub, app_id, permission],
+        &format!("{} izin {} pada {}", sub, permission, app_id),
+    )?;
+    Ok(())
+}
+
+pub fn install_multiple_apks(
+    adb: &Path,
+    serial: &str,
+    apks: &[PathBuf],
+    opts: InstallOptions,
+) -> Result<String, RakitError> {
+    let mut args = vec![
+        "-s".to_string(),
+        serial.to_string(),
+        "install-multiple".to_string(),
+        "-r".to_string(),
+    ];
+    if opts.allow_downgrade {
+        args.push("-d".to_string());
+    }
+    if opts.grant_permissions {
+        args.push("-g".to_string());
+    }
+    for p in apks {
+        args.push(p.to_string_lossy().to_string());
+    }
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = Command::new(adb)
+        .args(&arg_refs)
+        .output()
+        .map_err(|e| RakitError::AdbExec("adb install-multiple".to_string(), e))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    let combined = [stdout.trim(), stderr.trim()]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if is_signature_mismatch(&combined) {
+        return Err(RakitError::SignatureMismatch { reason: combined });
+    }
+    if !out.status.success() {
+        return Err(RakitError::AdbCommandFailed {
+            context: "memasang split APKs".to_string(),
+            detail: combined,
+        });
+    }
+    Ok(combined)
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LocalApkInfo {
+    pub package_name: String,
+    pub version_code: String,
+    pub version_name: String,
+    pub min_sdk: String,
+    pub target_sdk: String,
+}
+
+fn extract_quoted_field(line: &str, key: &str) -> Option<String> {
+    let needle = format!("{}='", key);
+    let start = line.find(&needle)? + needle.len();
+    let rest = &line[start..];
+    let end = rest.find('\'')?;
+    Some(rest[..end].to_string())
+}
+
+pub fn parse_aapt2_badging(output: &str) -> Option<LocalApkInfo> {
+    let mut info = LocalApkInfo::default();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("package:") {
+            info.package_name = extract_quoted_field(trimmed, "name").unwrap_or_default();
+            info.version_code = extract_quoted_field(trimmed, "versionCode").unwrap_or_default();
+            info.version_name = extract_quoted_field(trimmed, "versionName").unwrap_or_default();
+        } else if trimmed.starts_with("sdkVersion:") {
+            info.min_sdk = extract_quoted_field(trimmed, "sdkVersion")
+                .or_else(|| {
+                    trimmed
+                        .strip_prefix("sdkVersion:")
+                        .map(|s| s.trim().trim_matches('\'').to_string())
+                })
+                .unwrap_or_default();
+        } else if trimmed.starts_with("targetSdkVersion:") {
+            info.target_sdk = trimmed
+                .strip_prefix("targetSdkVersion:")
+                .map(|s| s.trim().trim_matches('\'').to_string())
+                .unwrap_or_default();
+        }
+    }
+    if info.package_name.is_empty() {
+        None
+    } else {
+        Some(info)
+    }
+}
+
+pub fn find_aapt2(adb: Option<&Path>) -> Option<PathBuf> {
+    let exe = if cfg!(windows) { "aapt2.exe" } else { "aapt2" };
+    if let Some(path_var) = env::var_os("PATH") {
+        for dir in env::split_paths(&path_var) {
+            let cand = dir.join(exe);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    let mut sdk_roots = Vec::new();
+    if let Some(adb_path) = adb {
+        if let Some(sdk) = adb_path.parent().and_then(|p| p.parent()) {
+            sdk_roots.push(sdk.to_path_buf());
+        }
+    }
+    for var in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
+        if let Some(v) = env::var_os(var) {
+            sdk_roots.push(PathBuf::from(v));
+        }
+    }
+    for root in sdk_roots {
+        let bt = root.join("build-tools");
+        if let Ok(entries) = std::fs::read_dir(bt) {
+            let mut dirs: Vec<PathBuf> = entries
+                .filter_map(|e| e.ok().map(|x| x.path()))
+                .filter(|p| p.is_dir())
+                .collect();
+            dirs.sort();
+            for d in dirs.into_iter().rev() {
+                let cand = d.join(exe);
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn inspect_local_apk(aapt2: &Path, apk: &Path) -> Result<LocalApkInfo, RakitError> {
+    let apk_str = apk.to_string_lossy().to_string();
+    let out = run_capture(
+        aapt2,
+        &["dump", "badging", &apk_str],
+        "memeriksa metadata APK (aapt2)",
+    )?;
+    parse_aapt2_badging(&out).ok_or_else(|| RakitError::AdbCommandFailed {
+        context: "memeriksa metadata APK".to_string(),
+        detail: "Tidak dapat membaca informasi package dari output aapt2.".to_string(),
+    })
+}
+
+pub fn set_battery_level(adb: &Path, serial: &str, level: u8) -> Result<(), RakitError> {
+    let clamped = level.min(100).to_string();
+    run_capture(
+        adb,
+        &["-s", serial, "shell", "dumpsys", "battery", "set", "level", &clamped],
+        "mengatur level baterai simulasi",
+    )?;
+    Ok(())
+}
+
+pub fn set_battery_unplug(adb: &Path, serial: &str) -> Result<(), RakitError> {
+    run_capture(
+        adb,
+        &["-s", serial, "shell", "dumpsys", "battery", "unplug"],
+        "mengatur status baterai unplug",
+    )?;
+    Ok(())
+}
+
+pub fn reset_battery(adb: &Path, serial: &str) -> Result<(), RakitError> {
+    run_capture(
+        adb,
+        &["-s", serial, "shell", "dumpsys", "battery", "reset"],
+        "mereset simulasi baterai",
+    )?;
+    Ok(())
+}
+
+pub fn set_mobile_data_enabled(adb: &Path, serial: &str, enabled: bool) -> Result<(), RakitError> {
+    let action = if enabled { "enable" } else { "disable" };
+    run_capture(
+        adb,
+        &["-s", serial, "shell", "svc", "data", action],
+        "mengubah status Mobile Data",
+    )?;
+    Ok(())
+}
+
+pub fn create_bugreport(adb: &Path, serial: &str, dest: &Path) -> Result<(), RakitError> {
+    let dest_str = dest.to_string_lossy().to_string();
+    run_capture(
+        adb,
+        &["-s", serial, "bugreport", &dest_str],
+        "membuat bugreport",
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1332,5 +1622,38 @@ drwxrwx--- 2 root everybody 4096 2026-12-19 10:00 Download
                 },
             ]
         );
+    }
+
+    #[test]
+    fn parses_dumpsys_package_and_aapt2_badging() {
+        let dumpsys = "\
+  Package [com.example.demo] (12345):
+    versionCode=42 minSdk=24 targetSdk=34
+    versionName=2.1.0
+    runtime permissions:
+      android.permission.CAMERA: granted=true, flags=[ USER_SET ]
+      android.permission.ACCESS_FINE_LOCATION: granted=false, flags=[ USER_SET ]
+";
+        let pkg = super::parse_dumpsys_package("com.example.demo", dumpsys);
+        assert_eq!(pkg.version_code, "42");
+        assert_eq!(pkg.version_name, "2.1.0");
+        assert_eq!(pkg.target_sdk, "34");
+        assert_eq!(pkg.permissions.len(), 2);
+        assert_eq!(pkg.permissions[0].name, "android.permission.ACCESS_FINE_LOCATION");
+        assert!(!pkg.permissions[0].granted);
+        assert_eq!(pkg.permissions[1].name, "android.permission.CAMERA");
+        assert!(pkg.permissions[1].granted);
+
+        let badging = "\
+package: name='com.example.demo' versionCode='42' versionName='2.1.0' platformBuildVersionName='14'
+sdkVersion:'24'
+targetSdkVersion:'34'
+";
+        let local = super::parse_aapt2_badging(badging).unwrap();
+        assert_eq!(local.package_name, "com.example.demo");
+        assert_eq!(local.version_code, "42");
+        assert_eq!(local.version_name, "2.1.0");
+        assert_eq!(local.min_sdk, "24");
+        assert_eq!(local.target_sdk, "34");
     }
 }

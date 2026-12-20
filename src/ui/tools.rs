@@ -145,6 +145,7 @@ impl RakitApp {
         let pkg = self.deeplink_package.trim().to_string();
         let action = self.intent_action.trim().to_string();
         let comp = self.intent_component.trim().to_string();
+        self.push_deeplink_history(&uri);
         self.tools_busy = true;
         self.tools_result = None;
         let tx = self.tx.clone();
@@ -488,6 +489,29 @@ impl RakitApp {
                         self.run_send_deeplink();
                     }
                 });
+
+                if !self.deeplink_history.is_empty() {
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(t(self.lang, "Riwayat:", "Recent:"))
+                                .size(11.5)
+                                .color(TEXT_MUTED),
+                        );
+                        let hist = self.deeplink_history.clone();
+                        for uri in hist {
+                            if ui
+                                .selectable_label(
+                                    self.deeplink_uri == uri,
+                                    RichText::new(&uri).monospace().size(11.5),
+                                )
+                                .clicked()
+                            {
+                                self.deeplink_uri = uri;
+                            }
+                        }
+                    });
+                }
             });
 
         ui.add_space(14.0);
@@ -641,6 +665,68 @@ impl RakitApp {
                     {
                         let msg = t(self.lang, "Wi-Fi perangkat dimatikan.", "Device Wi-Fi disabled.").to_string();
                         self.run_dev_toggle(msg, |adb, s| adb::set_wifi_enabled(adb, s, false));
+                    }
+
+                    ui.add_space(12.0);
+                    ui.label(RichText::new("Mobile Data:").size(12.0).color(TEXT_MUTED));
+                    if ui
+                        .add_enabled(
+                            !self.tools_busy,
+                            egui::Button::new(t(self.lang, "Nyalakan", "Enable")),
+                        )
+                        .clicked()
+                    {
+                        let msg = t(self.lang, "Mobile Data dinyalakan.", "Mobile Data enabled.").to_string();
+                        self.run_dev_toggle(msg, |adb, s| adb::set_mobile_data_enabled(adb, s, true));
+                    }
+                    if ui
+                        .add_enabled(
+                            !self.tools_busy,
+                            egui::Button::new(t(self.lang, "Matikan", "Disable")),
+                        )
+                        .clicked()
+                    {
+                        let msg = t(self.lang, "Mobile Data dimatikan.", "Mobile Data disabled.").to_string();
+                        self.run_dev_toggle(msg, |adb, s| adb::set_mobile_data_enabled(adb, s, false));
+                    }
+                });
+
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(t(self.lang, "Simulasi Baterai:", "Battery Simulation:"))
+                            .size(12.0)
+                            .color(TEXT_MUTED),
+                    );
+                    ui.add(egui::Slider::new(&mut self.battery_sim_level, 0..=100).suffix("%"));
+                    if ui
+                        .add_enabled(
+                            !self.tools_busy,
+                            egui::Button::new(t(self.lang, "Atur Level", "Set Level")),
+                        )
+                        .clicked()
+                    {
+                        let lvl = self.battery_sim_level;
+                        let msg = format!(
+                            "{} {}%.",
+                            t(self.lang, "Level baterai simulasi diatur ke", "Simulated battery level set to"),
+                            lvl
+                        );
+                        self.run_dev_toggle(msg, move |adb, s| adb::set_battery_level(adb, s, lvl));
+                    }
+                    if ui
+                        .add_enabled(!self.tools_busy, egui::Button::new("Unplug"))
+                        .clicked()
+                    {
+                        let msg = t(self.lang, "Status baterai diatur ke unplug.", "Battery set to unplugged.").to_string();
+                        self.run_dev_toggle(msg, |adb, s| adb::set_battery_unplug(adb, s));
+                    }
+                    if ui
+                        .add_enabled(!self.tools_busy, egui::Button::new("Reset"))
+                        .clicked()
+                    {
+                        let msg = t(self.lang, "Simulasi baterai direset.", "Battery simulation reset.").to_string();
+                        self.run_dev_toggle(msg, |adb, s| adb::reset_battery(adb, s));
                     }
                 });
             });

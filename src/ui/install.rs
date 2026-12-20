@@ -1,14 +1,14 @@
 use std::path::PathBuf;
 use std::thread;
 
-use eframe::egui::{self, Color32, FontId, RichText, TextEdit};
+use eframe::egui::{self, Color32, FontId, Frame, Margin, RichText, Rounding, Stroke, TextEdit};
 
 use crate::adb;
 use crate::device::select_device;
 
 use super::{
-    banner, t, BgMsg, RakitApp, AMBER, AMBER_BG, AMBER_BORDER, GREEN, RED, RED_BG, RED_BORDER,
-    TEXT_MUTED, TEXT_PRI,
+    banner, t, BgMsg, RakitApp, AMBER, AMBER_BG, AMBER_BORDER, BG_PANEL, BORDER, GREEN, RED,
+    RED_BG, RED_BORDER, TEXT_MUTED, TEXT_PRI,
 };
 
 impl RakitApp {
@@ -126,6 +126,7 @@ impl RakitApp {
                     .pick_file()
                 {
                     self.apk_path = file.display().to_string();
+                    self.local_apk_info = None;
                 }
             }
         });
@@ -156,6 +157,17 @@ impl RakitApp {
             if ui.add_enabled(!self.installing, egui::Button::new(btn_text)).clicked() {
                 self.start_install();
             }
+            let inspect_lbl = if self.local_apk_inspecting {
+                t(self.lang, "Memeriksa...", "Inspecting...")
+            } else {
+                t(self.lang, "Inspeksi APK", "Inspect APK")
+            };
+            if ui
+                .add_enabled(!self.local_apk_inspecting, egui::Button::new(inspect_lbl))
+                .clicked()
+            {
+                self.start_inspect_apk();
+            }
             ui.label(
                 RichText::new(t(
                     self.lang,
@@ -166,6 +178,98 @@ impl RakitApp {
                 .color(TEXT_MUTED),
             );
         });
+
+        if let Some(info_res) = &self.local_apk_info {
+            ui.add_space(10.0);
+            match info_res {
+                Ok(info) => {
+                    Frame::none()
+                        .fill(BG_PANEL)
+                        .stroke(Stroke::new(1.0_f32, BORDER))
+                        .rounding(Rounding::same(6.0))
+                        .inner_margin(Margin::symmetric(12.0, 10.0))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new(format!(
+                                    "Package: {}   |   v{} ({})   |   minSdk: {}   |   targetSdk: {}",
+                                    info.package_name,
+                                    info.version_name,
+                                    info.version_code,
+                                    if info.min_sdk.is_empty() { "-" } else { &info.min_sdk },
+                                    if info.target_sdk.is_empty() { "-" } else { &info.target_sdk },
+                                ))
+                                .monospace()
+                                .size(12.0)
+                                .color(TEXT_PRI),
+                            );
+                        });
+                }
+                Err(err) => banner(ui, AMBER_BG, AMBER_BORDER, AMBER, "[aapt2]", err),
+            }
+        }
+
+        ui.add_space(12.0);
+        Frame::none()
+            .fill(BG_PANEL)
+            .stroke(Stroke::new(1.0_f32, BORDER))
+            .rounding(Rounding::same(6.0))
+            .inner_margin(Margin::symmetric(14.0, 10.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(t(
+                            self.lang,
+                            "Split APKs (install-multiple):",
+                            "Split APKs (install-multiple):",
+                        ))
+                        .strong()
+                        .size(12.5)
+                        .color(TEXT_PRI),
+                    );
+                    if ui
+                        .button(t(self.lang, "Pilih Banyak APK...", "Choose Multiple APKs..."))
+                        .clicked()
+                    {
+                        if let Some(files) = rfd::FileDialog::new()
+                            .add_filter("Android APK", &["apk"])
+                            .pick_files()
+                        {
+                            self.split_apks = files;
+                        }
+                    }
+                    if !self.split_apks.is_empty() {
+                        if ui
+                            .add_enabled(
+                                !self.installing,
+                                egui::Button::new(format!(
+                                    "{} ({})",
+                                    t(self.lang, "Pasang Split APKs", "Install Split APKs"),
+                                    self.split_apks.len()
+                                )),
+                            )
+                            .clicked()
+                        {
+                            self.start_install_multiple();
+                        }
+                        if ui.small_button(t(self.lang, "Bersihkan", "Clear")).clicked() {
+                            self.split_apks.clear();
+                        }
+                    }
+                });
+                if !self.split_apks.is_empty() {
+                    ui.add_space(4.0);
+                    for p in &self.split_apks {
+                        ui.label(
+                            RichText::new(format!("  • {}", p.display()))
+                                .monospace()
+                                .size(11.5)
+                                .color(TEXT_MUTED),
+                        );
+                    }
+                }
+            });
 
         if !self.apk_history.is_empty() {
             ui.add_space(12.0);
@@ -203,5 +307,72 @@ impl RakitApp {
                 Err(err) => banner(ui, RED_BG, RED_BORDER, RED, "[gagal]", err),
             }
         }
+    }
+
+    fn start_inspect_apk(&mut self) {
+        let apk = PathBuf::from(self.apk_path.trim());
+        if !apk.is_file() {
+            self.local_apk_info = Some(Err(format!(
+                "Berkas APK tidak ditemukan: {}",
+                apk.display()
+            )));
+            return;
+        }
+        let adb_path = self.doctor.adb_path.clone();
+        let Some(aapt2) = adb::find_aapt2(adb_path.as_deref()) else {
+            self.local_apk_info = Some(Err(t(
+                self.lang,
+                "aapt2 tidak ditemukan di PATH maupun Android SDK build-tools.",
+                "aapt2 not found in PATH or Android SDK build-tools.",
+            )
+            .to_string()));
+            return;
+        };
+        self.local_apk_inspecting = true;
+        self.local_apk_info = None;
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        thread::spawn(move || {
+            let res = adb::inspect_local_apk(&aapt2, &apk).map_err(|e| e.to_string());
+            let _ = tx.send(BgMsg::LocalApkInfoDone(res));
+            ctx.request_repaint();
+        });
+    }
+
+    fn start_install_multiple(&mut self) {
+        if self.installing || self.split_apks.is_empty() {
+            return;
+        }
+        let dev = match select_device(&self.devices, self.selected_serial.as_deref(), "install-multiple") {
+            Ok(d) => d.clone(),
+            Err(e) => {
+                self.install_result = Some(Err(e.to_string()));
+                return;
+            }
+        };
+        self.installing = true;
+        self.install_result = None;
+        let apks = self.split_apks.clone();
+        let opts = adb::InstallOptions {
+            allow_downgrade: self.apk_allow_downgrade,
+            grant_permissions: self.apk_grant_permissions,
+        };
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        let custom_adb = self.custom_adb_path.clone();
+        thread::spawn(move || {
+            let res = adb::find_adb(custom_adb.as_deref())
+                .and_then(|p| adb::install_multiple_apks(&p, &dev.serial, &apks, opts))
+                .map(|out| {
+                    if out.is_empty() {
+                        format!("Berhasil memasang {} split APKs ke {}.", apks.len(), dev.serial)
+                    } else {
+                        out
+                    }
+                })
+                .map_err(|e| e.to_string());
+            let _ = tx.send(BgMsg::InstallDone(res));
+            ctx.request_repaint();
+        });
     }
 }

@@ -7,8 +7,8 @@ use crate::adb;
 use crate::device::select_device;
 
 use super::{
-    banner, t, AppAction, BgMsg, RakitApp, Tab, AMBER, AMBER_BG, AMBER_BORDER, BG_PANEL, BORDER,
-    GREEN, RED, RED_BG, RED_BORDER, TEXT_MUTED, TEXT_PRI,
+    banner, t, AppAction, BgMsg, RakitApp, Tab, AMBER, AMBER_BG, AMBER_BORDER, BG_CARD, BG_PANEL,
+    BORDER, GREEN, RED, RED_BG, RED_BORDER, TEXT_MUTED, TEXT_PRI,
 };
 
 impl RakitApp {
@@ -173,7 +173,14 @@ impl RakitApp {
 
         let mut start_logcat_pkg: Option<String> = None;
         let mut extract_apk_pkg: Option<String> = None;
+        let mut inspect_pkg: Option<String> = None;
         let mut pending_action: Option<(AppAction, String)> = None;
+
+        let list_max_h = if self.selected_pkg_info.is_some() {
+            (ui.available_height() * 0.45).max(150.0)
+        } else {
+            ui.available_height().max(200.0)
+        };
 
         Frame::none()
             .fill(BG_PANEL)
@@ -183,7 +190,7 @@ impl RakitApp {
             .show(ui, |ui| {
                 let avail = ui.available_size();
                 egui::ScrollArea::vertical()
-                    .max_height(avail.y.max(200.0))
+                    .max_height(list_max_h)
                     .show(ui, |ui| {
                         ui.set_min_width(avail.x);
                         if filtered.is_empty() {
@@ -259,6 +266,9 @@ impl RakitApp {
                                             if ui.button("Logcat").clicked() {
                                                 start_logcat_pkg = Some(pkg.clone());
                                             }
+                                            if ui.button("Info").clicked() {
+                                                inspect_pkg = Some(pkg.clone());
+                                            }
                                         }
                                     });
                                 });
@@ -282,9 +292,181 @@ impl RakitApp {
                 self.run_extract_apk(pkg, dest);
             }
         }
+        if let Some(pkg) = inspect_pkg {
+            self.fetch_package_info(pkg);
+        }
         if let Some((act, pkg)) = pending_action {
             self.run_app_action(act, pkg);
         }
+
+        if let Some(info) = self.selected_pkg_info.clone() {
+            ui.add_space(12.0);
+            let mut perm_toggle: Option<(String, bool)> = None;
+            let mut close_info = false;
+
+            Frame::none()
+                .fill(BG_PANEL)
+                .stroke(Stroke::new(1.0_f32, BORDER))
+                .rounding(Rounding::same(6.0))
+                .inner_margin(Margin::symmetric(14.0, 12.0))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} — {}",
+                                t(self.lang, "Detail Paket", "Package Info"),
+                                info.package_name
+                            ))
+                            .strong()
+                            .size(13.5)
+                            .color(TEXT_PRI),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.small_button(t(self.lang, "Tutup", "Close")).clicked() {
+                                close_info = true;
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "versionName: {}   |   versionCode: {}   |   targetSdk: {}",
+                                if info.version_name.is_empty() { "-" } else { &info.version_name },
+                                if info.version_code.is_empty() { "-" } else { &info.version_code },
+                                if info.target_sdk.is_empty() { "-" } else { &info.target_sdk },
+                            ))
+                            .monospace()
+                            .size(12.0)
+                            .color(TEXT_MUTED),
+                        );
+                    });
+
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "{} ({})",
+                            t(self.lang, "Izin Runtime", "Runtime Permissions"),
+                            info.permissions.len()
+                        ))
+                        .size(12.5)
+                        .color(TEXT_PRI),
+                    );
+                    ui.add_space(4.0);
+
+                    if info.permissions.is_empty() {
+                        ui.label(
+                            RichText::new(t(
+                                self.lang,
+                                "Tidak ada izin runtime yang tercatat.",
+                                "No runtime permissions recorded.",
+                            ))
+                            .monospace()
+                            .size(12.0)
+                            .color(TEXT_MUTED),
+                        );
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .id_salt("pkg_perms_scroll")
+                            .max_height(ui.available_height().max(120.0))
+                            .show(ui, |ui| {
+                                for perm in &info.permissions {
+                                    Frame::none()
+                                        .fill(BG_CARD)
+                                        .rounding(Rounding::same(4.0))
+                                        .inner_margin(Margin::symmetric(8.0, 4.0))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                let (dot_col, st_lbl) = if perm.granted {
+                                                    (GREEN, "granted")
+                                                } else {
+                                                    (AMBER, "denied")
+                                                };
+                                                ui.label(RichText::new("●").size(8.5).color(dot_col));
+                                                ui.label(
+                                                    RichText::new(&perm.name)
+                                                        .monospace()
+                                                        .size(11.5)
+                                                        .color(TEXT_PRI),
+                                                );
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        let btn_lbl = if perm.granted {
+                                                            t(self.lang, "Cabut", "Revoke")
+                                                        } else {
+                                                            t(self.lang, "Izinkan", "Grant")
+                                                        };
+                                                        if ui.small_button(btn_lbl).clicked() {
+                                                            perm_toggle = Some((
+                                                                perm.name.clone(),
+                                                                !perm.granted,
+                                                            ));
+                                                        }
+                                                        ui.label(
+                                                            RichText::new(st_lbl)
+                                                                .monospace()
+                                                                .size(11.0)
+                                                                .color(dot_col),
+                                                        );
+                                                    },
+                                                );
+                                            });
+                                        });
+                                    ui.add_space(3.0);
+                                }
+                            });
+                    }
+                });
+
+            if close_info {
+                self.selected_pkg_info = None;
+            } else if let Some((perm, grant)) = perm_toggle {
+                self.toggle_permission(info.package_name, perm, grant);
+            }
+        }
+    }
+
+    pub(super) fn fetch_package_info(&mut self, app_id: String) {
+        let dev = match select_device(&self.devices, self.selected_serial.as_deref(), "dumpsys package") {
+            Ok(d) => d.clone(),
+            Err(e) => {
+                self.apps_action_result = Some(Err(e.to_string()));
+                return;
+            }
+        };
+        self.pkg_info_loading = true;
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        let custom_adb = self.custom_adb_path.clone();
+        thread::spawn(move || {
+            let res = adb::find_adb(custom_adb.as_deref())
+                .and_then(|p| adb::fetch_package_info(&p, &dev.serial, &app_id))
+                .map_err(|e| e.to_string());
+            let _ = tx.send(BgMsg::PackageInfoDone(res));
+            ctx.request_repaint();
+        });
+    }
+
+    fn toggle_permission(&mut self, app_id: String, perm: String, grant: bool) {
+        let dev = match select_device(&self.devices, self.selected_serial.as_deref(), "pm grant") {
+            Ok(d) => d.clone(),
+            Err(e) => {
+                self.apps_action_result = Some(Err(e.to_string()));
+                return;
+            }
+        };
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        let custom_adb = self.custom_adb_path.clone();
+        thread::spawn(move || {
+            let res = adb::find_adb(custom_adb.as_deref())
+                .and_then(|p| adb::set_app_permission(&p, &dev.serial, &app_id, &perm, grant))
+                .map_err(|e| e.to_string());
+            let _ = tx.send(BgMsg::PermissionUpdated(app_id, res));
+            ctx.request_repaint();
+        });
     }
 
     fn run_extract_apk(&mut self, app_id: String, dest: PathBuf) {

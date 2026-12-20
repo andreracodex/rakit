@@ -138,6 +138,22 @@ impl RakitApp {
         });
     }
 
+    pub(super) fn run_bugreport(&mut self, serial: String, dest: PathBuf) {
+        self.device_tool_busy = true;
+        self.device_tool_result = None;
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        let custom_adb = self.custom_adb_path.clone();
+        thread::spawn(move || {
+            let res = adb::find_adb(custom_adb.as_deref())
+                .and_then(|p| adb::create_bugreport(&p, &serial, &dest))
+                .map(|()| format!("Bugreport {} disimpan ke {}", serial, dest.display()))
+                .map_err(|e| e.to_string());
+            let _ = tx.send(BgMsg::DeviceToolDone(res, false));
+            ctx.request_repaint();
+        });
+    }
+
     pub(super) fn start_screenrecord(&mut self, serial: String, dest: PathBuf) {
         if self.screenrecord_active {
             return;
@@ -529,6 +545,21 @@ impl RakitApp {
                             .clicked()
                         {
                             self.refresh_device_details(dev.serial.clone());
+                        }
+                        if ui
+                            .add_enabled(
+                                !self.device_tool_busy,
+                                egui::Button::new(t(self.lang, "Buat Bugreport", "Create Bugreport")).small(),
+                            )
+                            .clicked()
+                        {
+                            if let Some(dest) = rfd::FileDialog::new()
+                                .add_filter("ZIP Archive", &["zip"])
+                                .set_file_name(format!("bugreport-{}.zip", dev.serial))
+                                .save_file()
+                            {
+                                self.run_bugreport(dev.serial.clone(), dest);
+                            }
                         }
                     });
                 });
