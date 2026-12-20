@@ -995,11 +995,11 @@ impl eframe::App for RakitApp {
             ctx.request_repaint_after(Duration::from_secs(3));
         }
 
-        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::K)) {
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::K)) {
             self.show_palette = !self.show_palette;
             self.palette_query.clear();
         }
-        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::R)) {
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::R)) {
             match self.tab {
                 Tab::Devices => self.refresh_devices(),
                 Tab::Apps => self.refresh_apps(),
@@ -1009,11 +1009,11 @@ impl eframe::App for RakitApp {
                 Tab::Install | Tab::Logcat => {}
             }
         }
-        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::L)) && self.tab == Tab::Logcat {
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::L)) && self.tab == Tab::Logcat {
             self.log_lines.clear();
         }
         let tab_shortcut = ctx.input(|i| {
-            if !i.modifiers.ctrl {
+            if !i.modifiers.command {
                 return None;
             }
             if i.key_pressed(Key::Num1) {
@@ -1030,6 +1030,23 @@ impl eframe::App for RakitApp {
                 Some(Tab::Tools)
             } else if i.key_pressed(Key::Num7) {
                 Some(Tab::Doctor)
+            } else if i.key_pressed(Key::Tab) {
+                let order = [
+                    Tab::Devices,
+                    Tab::Install,
+                    Tab::Apps,
+                    Tab::Logcat,
+                    Tab::Files,
+                    Tab::Tools,
+                    Tab::Doctor,
+                ];
+                let idx = order.iter().position(|&t| t == self.tab).unwrap_or(0);
+                let next = if i.modifiers.shift {
+                    (idx + order.len() - 1) % order.len()
+                } else {
+                    (idx + 1) % order.len()
+                };
+                Some(order[next])
             } else {
                 None
             }
@@ -1206,7 +1223,7 @@ impl eframe::App for RakitApp {
             });
 
         egui::SidePanel::left("sidebar")
-            .exact_width(185.0)
+            .exact_width(198.0)
             .resizable(false)
             .frame(
                 Frame::none()
@@ -1216,16 +1233,16 @@ impl eframe::App for RakitApp {
             )
             .show(ctx, |ui| {
                 let nav = [
-                    (Tab::Devices, t(self.lang, "Perangkat", "Devices"), Some(self.devices.len())),
-                    (Tab::Install, t(self.lang, "Pasang APK", "Install APK"), None),
-                    (Tab::Apps, t(self.lang, "Aplikasi", "Apps"), None),
-                    (Tab::Logcat, "Logcat", None),
-                    (Tab::Files, t(self.lang, "Berkas", "Files"), None),
-                    (Tab::Tools, t(self.lang, "Alat", "Tools"), None),
-                    (Tab::Doctor, "Doctor", None),
+                    (Tab::Devices, t(self.lang, "Perangkat", "Devices"), Some(self.devices.len()), "Ctrl+1"),
+                    (Tab::Install, t(self.lang, "Pasang APK", "Install APK"), None, "Ctrl+2"),
+                    (Tab::Apps, t(self.lang, "Aplikasi", "Apps"), None, "Ctrl+3"),
+                    (Tab::Logcat, "Logcat", None, "Ctrl+4"),
+                    (Tab::Files, t(self.lang, "Berkas", "Files"), None, "Ctrl+5"),
+                    (Tab::Tools, t(self.lang, "Alat", "Tools"), None, "Ctrl+6"),
+                    (Tab::Doctor, "Doctor", None, "Ctrl+7"),
                 ];
 
-                for (tab, label, badge) in nav {
+                for (tab, label, badge, shortcut) in nav {
                     let active = self.tab == tab;
                     let fill = if active { BG_CARD } else { Color32::TRANSPARENT };
                     let text_col = if active { TEXT_PRI } else { TEXT_MUTED };
@@ -1237,20 +1254,27 @@ impl eframe::App for RakitApp {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(label).size(13.0).color(text_col));
-                                if let Some(count) = badge {
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(shortcut)
+                                            .monospace()
+                                            .size(10.5)
+                                            .color(Color32::from_rgb(95, 104, 116)),
+                                    );
+                                    if let Some(count) = badge {
                                         ui.label(
                                             RichText::new(count.to_string())
                                                 .monospace()
-                                                .size(12.0)
+                                                .size(11.5)
                                                 .color(TEXT_MUTED),
                                         );
-                                    });
-                                }
+                                    }
+                                });
                             });
                         })
                         .response
-                        .interact(egui::Sense::click());
+                        .interact(egui::Sense::click())
+                        .on_hover_text(format!("{} ({})", label, shortcut));
                     if resp.clicked() {
                         self.tab = tab;
                         if (tab == Tab::Apps || tab == Tab::Logcat || tab == Tab::Install)
@@ -1288,6 +1312,13 @@ impl eframe::App for RakitApp {
                     if r.clicked() {
                         self.show_cli_preview = !self.show_cli_preview;
                     }
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new("Ctrl+R Refresh · Ctrl+L Clear\nCtrl+Tab Switch Tab")
+                            .monospace()
+                            .size(10.0)
+                            .color(Color32::from_rgb(95, 104, 116)),
+                    );
                 });
             });
 
