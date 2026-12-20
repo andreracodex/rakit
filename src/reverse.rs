@@ -240,6 +240,49 @@ pub fn decompile_with_jadx(
     ))
 }
 
+pub fn extract_apk_to_dir(apk: &Path, out_dir: &Path) -> Result<String, RakitError> {
+    fs::create_dir_all(out_dir).map_err(|e| RakitError::AdbCommandFailed {
+        context: format!("membuat folder {}", out_dir.display()),
+        detail: e.to_string(),
+    })?;
+
+    let out = if cfg!(windows) {
+        new_tool_cmd(Path::new("tar"))
+            .args([
+                "-xf",
+                &apk.to_string_lossy(),
+                "-C",
+                &out_dir.to_string_lossy(),
+            ])
+            .output()
+            .map_err(|e| RakitError::AdbExec("tar".to_string(), e))?
+    } else {
+        new_tool_cmd(Path::new("unzip"))
+            .args([
+                "-o",
+                "-q",
+                &apk.to_string_lossy(),
+                "-d",
+                &out_dir.to_string_lossy(),
+            ])
+            .output()
+            .map_err(|e| RakitError::AdbExec("unzip".to_string(), e))?
+    };
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(RakitError::AdbCommandFailed {
+            context: "mengekstrak isi APK".to_string(),
+            detail: stderr,
+        });
+    }
+    Ok(format!(
+        "Isi APK diekstrak: {} -> {}",
+        apk.display(),
+        out_dir.display()
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::parse_zip_central_directory;

@@ -441,6 +441,20 @@ impl RakitApp {
                 });
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(
+                            !self.reverse_busy,
+                            egui::Button::new(t(
+                                self.lang,
+                                "Ekstrak Isi APK (ZIP)...",
+                                "Extract APK Contents (ZIP)...",
+                            )),
+                        )
+                        .clicked()
+                    {
+                        self.run_extract_apk_zip();
+                    }
+
                     ui.add_enabled(
                         !self.reverse_busy && self.jadx_gui_path.is_some(),
                         egui::Button::new(t(self.lang, "Buka di JADX-GUI", "Open in JADX-GUI")),
@@ -477,6 +491,32 @@ impl RakitApp {
                     .clicked()
                     .then(|| self.run_decompile(true));
                 });
+
+                if self.jadx_gui_path.is_none()
+                    && self.jadx_cli_path.is_none()
+                    && self.apktool_path.is_none()
+                {
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(t(
+                                self.lang,
+                                "Tombol JADX / Apktool nonaktif karena belum terpasang di PATH:",
+                                "JADX / Apktool buttons are disabled because they are not installed in PATH:",
+                            ))
+                            .size(11.5)
+                            .color(AMBER),
+                        );
+                        ui.hyperlink_to(
+                            RichText::new("Download JADX").size(11.5),
+                            "https://github.com/skylot/jadx/releases",
+                        );
+                        ui.hyperlink_to(
+                            RichText::new("Download Apktool").size(11.5),
+                            "https://apktool.org/",
+                        );
+                    });
+                }
 
                 if let Some(res) = &self.reverse_result {
                     ui.add_space(8.0);
@@ -753,6 +793,29 @@ impl RakitApp {
                 })
                 .map_err(|e| e.to_string());
             let _ = tx.send(BgMsg::PulledForReverse(res));
+            ctx.request_repaint();
+        });
+    }
+
+    fn run_extract_apk_zip(&mut self) {
+        let apk = PathBuf::from(self.apk_path.trim());
+        if !apk.is_file() {
+            self.reverse_result = Some(Err(format!(
+                "Berkas APK tidak ditemukan: {}",
+                apk.display()
+            )));
+            return;
+        }
+        let Some(out_dir) = rfd::FileDialog::new().pick_folder() else {
+            return;
+        };
+        self.reverse_busy = true;
+        self.reverse_result = None;
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        thread::spawn(move || {
+            let res = reverse::extract_apk_to_dir(&apk, &out_dir).map_err(|e| e.to_string());
+            let _ = tx.send(BgMsg::ReverseActionDone(res));
             ctx.request_repaint();
         });
     }
