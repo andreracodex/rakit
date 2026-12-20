@@ -44,14 +44,14 @@
 - **Perangkat, Info Detail, Screen Record & Wireless ADB**
   - Deteksi perangkat otomatis setiap 3 detik dengan pemilih `--serial`.
   - Aksi cepat per perangkat: **Pakai**, **Mirror (`scrcpy`)**, **Logcat**, **Tangkapan Layar** (PNG via `screencap`), dan **Rekam** (MP4 via `screenrecord`).
-  - Panel **Info Detail Perangkat** (Model, Android/API level, ABI, resolusi & densitas layar, IP Wi-Fi, level baterai).
+  - Panel **Info Detail Perangkat** (Model, Android/API level, ABI, resolusi & densitas layar, IP Wi-Fi, level baterai) dilengkapi tombol **Buat Bugreport** (`.zip`).
   - Panel **Wireless ADB (Wi-Fi)** untuk **Sambungkan**, **Putuskan Semua**, **Pasangkan** (`IP:Port` + kode 6 digit), serta **riwayat 5 alamat terakhir**.
 - **Pasang APK**
   - Memasang atau memperbarui APK (`adb install -r`) tanpa menghapus data aplikasi.
-  - Mendukung **drag & drop** file `.apk`, file picker, opsi `-d` (*allow downgrade*) dan `-g` (*grant runtime permissions*), serta riwayat 5 APK terakhir.
+  - Mendukung **drag & drop** file `.apk`, file picker, **Inspeksi APK** (`aapt2`), **Split APKs (`install-multiple`)**, opsi `-d` (*allow downgrade*) dan `-g` (*grant runtime permissions*), serta riwayat 5 APK terakhir.
 - **Aplikasi Terpasang**
   - Menampilkan daftar paket terpasang (`pm list packages -3` atau semua paket) dengan kotak pencarian.
-  - Aksi cepat: **Logcat**, **Ekstrak APK** (`pm path` + `adb pull`), **Buka**, **Hentikan**, **Hapus Data**, dan **Hapus** (konfirmasi dua klik).
+  - Aksi cepat: **Info** (`versionName`, `versionCode`, `targetSdk` & **Grant/Revoke** izin runtime), **Logcat**, **Ekstrak APK** (`pm path` + `adb pull`), **Buka**, **Hentikan**, **Hapus Data**, dan **Hapus** (konfirmasi dua klik).
 - **Logcat**
   - Mengalirkan `logcat -v threadtime` per aplikasi (`--pid=PID`) maupun mode **Semua Proses** (`All-Process`).
   - Pewarnaan level (`V / D / I / W / E`), sorotan khusus baris **Crash / Exception**, tombol **Hanya Crash**, filter teks & **Regex**, **PID Otomatis**, **Gulir Otomatis**, **Salin**, dan **Simpan...** (`.txt`/`.log`).
@@ -60,8 +60,8 @@
   - Mendukung **Unggah File (`adb push`)**, **Unduh (`adb pull`)**, dan **Hapus** (konfirmasi dua klik).
 - **Alat Developer (Tools)**
   - **Port Forwarding** (`adb reverse` & `adb forward`) dengan preset port (`:8080`, `:8081`, `:3000`) dan daftar aturan aktif.
-  - **Deep Link & Intent Tester** (`am start -W -a ... -d ...`) untuk menguji deep link atau custom intent.
-  - **Kirim Teks ke Perangkat** (`adb shell input text`) dan **Developer Toggles** (Dark Mode, Skala Animasi `0x`/`1x`, Layout Bounds, Wi-Fi).
+  - **Deep Link & Intent Tester** (`am start -W -a ... -d ...`) untuk menguji deep link atau custom intent, lengkap dengan **riwayat 5 URI terakhir**.
+  - **Kirim Teks ke Perangkat** (`adb shell input text`), **Developer Toggles** (Dark Mode, Skala Animasi `0x`/`1x`, Layout Bounds, Wi-Fi, Mobile Data), serta **Simulasi Baterai** (`0%–100%`, Unplug, Reset).
 - **Doctor & Pencarian ADB Otomatis**
   - Memeriksa lokasi `adb`, versi, dan status server, dilengkapi tombol **Restart Server ADB**.
   - Mencari `adb` otomatis di `RAKIT_ADB`/`ADB_PATH`, `PATH`, `ANDROID_HOME`/`ANDROID_SDK_ROOT`, folder SDK umum, dan folder sebelah `rakit.exe`.
@@ -125,14 +125,14 @@ Binary hasil kompilasi berada di `target\release\rakit.exe`.
 - **Devices, Device Details, Screen Record & Wireless ADB**
   - Auto-polls connected devices every 3 seconds with a `--serial` selector.
   - Quick actions per device: **Use**, **Mirror (`scrcpy`)**, **Logcat**, **Screenshot** (PNG via `screencap`), and **Record** (MP4 via `screenrecord`).
-  - **Device Details** card (Model, Android/API level, ABI, screen resolution & density, Wi-Fi IP, battery level).
+  - **Device Details** card (Model, Android/API level, ABI, screen resolution & density, Wi-Fi IP, battery level) with a **Create Bugreport** (`.zip`) button.
   - **Wireless ADB (Wi-Fi)** panel for **Connect**, **Disconnect All**, **Pair** (`IP:Port` + 6-digit code), plus **recent 5-address history**.
 - **Install APK**
   - Installs or updates APKs (`adb install -r`) while preserving existing app data.
-  - Supports `.apk` **drag & drop**, file picker, `-d` (allow downgrade) and `-g` (grant all runtime permissions) flags, plus a history of the last 5 APKs.
+  - Supports `.apk` **drag & drop**, file picker, **Inspect APK** (`aapt2`), **Split APKs (`install-multiple`)**, `-d` (allow downgrade) and `-g` (grant all runtime permissions) flags, plus a history of the last 5 APKs.
 - **Installed Apps**
   - Lists installed packages (`pm list packages -3` or all packages) with a live search filter.
-  - Quick actions: **Logcat**, **Extract APK** (`pm path` + `adb pull`), **Launch**, **Stop**, **Clear**, and **Uninstall** (two-click confirmation).
+  - Quick actions: **Info** (`versionName`, `versionCode`, `targetSdk` & **Grant/Revoke** runtime permissions), **Logcat**, **Extract APK** (`pm path` + `adb pull`), **Launch**, **Stop**, **Clear**, and **Uninstall** (two-click confirmation).
 - **Logcat**
   - Streams `logcat -v threadtime` per app (`--pid=PID`) or in **All-Process** mode.
   - Color-coded levels (`V / D / I / W / E`), **Crash / Exception** highlighting, **Crashes Only** toggle, substring & **Regex** filter, **Auto-PID**, **Auto-scroll**, **Copy**, and **Save...** (`.txt`/`.log`).
@@ -141,8 +141,8 @@ Binary hasil kompilasi berada di `target\release\rakit.exe`.
   - Supports **Upload File (`adb push`)**, **Download (`adb pull`)**, and **Delete** (two-click confirmation).
 - **Developer Tools**
   - **Port Forwarding** (`adb reverse` & `adb forward`) with port presets (`:8080`, `:8081`, `:3000`) and active rule management.
-  - **Deep Link & Intent Tester** (`am start -W -a ... -d ...`) for testing deep links or custom intents.
-  - **Send Text to Device** (`adb shell input text`) and **Developer Toggles** (Dark Mode, Animation Scale `0x`/`1x`, Layout Bounds, Wi-Fi).
+  - **Deep Link & Intent Tester** (`am start -W -a ... -d ...`) for testing deep links or custom intents, with **recent 5-URI history**.
+  - **Send Text to Device** (`adb shell input text`), **Developer Toggles** (Dark Mode, Animation Scale `0x`/`1x`, Layout Bounds, Wi-Fi, Mobile Data), and **Battery Simulation** (`0%–100%`, Unplug, Reset).
 - **Doctor & Automatic ADB Discovery**
   - Checks `adb` path, version, and server status, with a **Restart ADB Server** button.
   - Automatically searches `RAKIT_ADB`/`ADB_PATH`, `PATH`, `ANDROID_HOME`/`ANDROID_SDK_ROOT`, common OS SDK paths, and next to `rakit.exe`.
@@ -206,4 +206,5 @@ The compiled binary is placed at `target\release\rakit.exe`.
 - [`src/pattern.rs`](src/pattern.rs) — Zero-dependency regex matcher for Logcat filtering.
 - [`src/config.rs`](src/config.rs) — Local configuration persistence (`config.cfg`).
 - [`src/error.rs`](src/error.rs) — Structured error types (`thiserror`).
+- [`build.rs`](build.rs) — Embeds Windows `.exe` icon from [`screen/favicon.ico`](screen/favicon.ico) during Windows builds.
 - [`.github/workflows/`](.github/workflows/ci.yml) — Multi-platform CI & Release pipelines (Windows, macOS, Linux).
