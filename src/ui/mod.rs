@@ -164,6 +164,8 @@ fn apply_theme(ctx: &egui::Context) {
 pub(super) struct RakitApp {
     pub(super) ctx: egui::Context,
     pub(super) logo_texture: Option<egui::TextureHandle>,
+    pub(super) splash_started: Instant,
+    pub(super) splash_until: Instant,
     pub(super) tx: Sender<BgMsg>,
     pub(super) rx: Receiver<BgMsg>,
 
@@ -277,9 +279,12 @@ impl RakitApp {
         let (tx, rx) = mpsc::channel();
         let cfg = RakitConfig::load();
         let initial_apk = cfg.apk_history.first().cloned().unwrap_or_default();
+        let now = Instant::now();
         let mut app = Self {
             ctx,
             logo_texture,
+            splash_started: now,
+            splash_until: now + Duration::from_millis(1100),
             tx,
             rx,
             tab: Tab::Devices,
@@ -680,6 +685,67 @@ impl RakitApp {
             .contains(&q.to_ascii_lowercase())
     }
 
+    fn ui_splash(&self, ctx: &egui::Context) {
+        let total = self
+            .splash_until
+            .saturating_duration_since(self.splash_started)
+            .as_secs_f32()
+            .max(0.1);
+        let elapsed = self.splash_started.elapsed().as_secs_f32();
+        let progress = (elapsed / total).clamp(0.0, 1.0);
+
+        egui::CentralPanel::default()
+            .frame(Frame::none().fill(BG_MAIN))
+            .show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    let avail_h = ui.available_height();
+                    ui.add_space((avail_h * 0.30).max(40.0));
+
+                    if let Some(tex) = &self.logo_texture {
+                        ui.add(
+                            egui::Image::new(tex)
+                                .fit_to_exact_size(Vec2::splat(80.0))
+                                .rounding(Rounding::same(14.0)),
+                        );
+                        ui.add_space(14.0);
+                    }
+
+                    ui.label(RichText::new("rakit").strong().size(28.0).color(TEXT_PRI));
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("v0.1 · Android Dev Tool via ADB")
+                            .monospace()
+                            .size(12.5)
+                            .color(TEXT_MUTED),
+                    );
+                    ui.add_space(22.0);
+
+                    let bar_w = 240.0;
+                    let bar_h = 5.0;
+                    let (rect, _) =
+                        ui.allocate_exact_size(Vec2::new(bar_w, bar_h), egui::Sense::hover());
+                    ui.painter()
+                        .rect_filled(rect, Rounding::same(3.0), BG_CARD);
+                    let mut fill_rect = rect;
+                    fill_rect.set_width(bar_w * progress);
+                    ui.painter()
+                        .rect_filled(fill_rect, Rounding::same(3.0), GREEN);
+
+                    ui.add_space(12.0);
+                    ui.label(
+                        RichText::new(t(
+                            self.lang,
+                            "Memeriksa ADB & memindai perangkat...",
+                            "Checking ADB & scanning devices...",
+                        ))
+                        .monospace()
+                        .size(11.5)
+                        .color(TEXT_MUTED),
+                    );
+                });
+            });
+    }
+
     fn ui_palette(&mut self, ctx: &egui::Context) {
         egui::Window::new("Perintah Cepat")
             .collapsible(false)
@@ -763,6 +829,12 @@ impl RakitApp {
 impl eframe::App for RakitApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_messages();
+
+        if Instant::now() < self.splash_until {
+            self.ui_splash(ctx);
+            ctx.request_repaint_after(Duration::from_millis(16));
+            return;
+        }
 
         if self.last_poll.elapsed() >= Duration::from_secs(3) {
             self.refresh_devices();
