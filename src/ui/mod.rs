@@ -36,8 +36,33 @@ pub(super) fn t(lang: Lang, id: &'static str, en: &'static str) -> &'static str 
 }
 
 pub(super) const MAX_LOG_LINES: usize = 4000;
-const LOGO_PNG: &[u8] = include_bytes!("../../screen/android-chrome-192x192.png");
+const LOGO_ICO: &[u8] = include_bytes!("../../screen/rakit.ico");
 const SPLASH_PNG: &[u8] = include_bytes!("../../screen/rakit-splash.png");
+
+fn extract_png_from_ico(ico: &[u8]) -> Option<&[u8]> {
+    if ico.len() < 6 {
+        return None;
+    }
+    let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+    if ico.len() < 6 + count * 16 {
+        return None;
+    }
+    let mut best: Option<&[u8]> = None;
+    for i in 0..count {
+        let off = 6 + i * 16;
+        let size = u32::from_le_bytes([ico[off + 8], ico[off + 9], ico[off + 10], ico[off + 11]]) as usize;
+        let img_off = u32::from_le_bytes([ico[off + 12], ico[off + 13], ico[off + 14], ico[off + 15]]) as usize;
+        let Some(slice) = ico.get(img_off..img_off.saturating_add(size)) else {
+            continue;
+        };
+        if slice.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
+            if best.map(|b| slice.len() > b.len()).unwrap_or(true) {
+                best = Some(slice);
+            }
+        }
+    }
+    best
+}
 
 #[cfg(windows)]
 pub(super) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -130,8 +155,10 @@ pub fn run_gui() -> eframe::Result<()> {
         .with_inner_size([1060.0, 680.0])
         .with_min_inner_size([840.0, 520.0]);
 
-    if let Ok(icon) = eframe::icon_data::from_png_bytes(LOGO_PNG) {
-        viewport = viewport.with_icon(Arc::new(icon));
+    if let Some(png) = extract_png_from_ico(LOGO_ICO) {
+        if let Ok(icon) = eframe::icon_data::from_png_bytes(png) {
+            viewport = viewport.with_icon(Arc::new(icon));
+        }
     }
 
     let options = eframe::NativeOptions {
@@ -295,13 +322,15 @@ pub(super) struct RakitApp {
 
 impl RakitApp {
     fn new(ctx: egui::Context) -> Self {
-        let logo_texture = eframe::icon_data::from_png_bytes(LOGO_PNG).ok().map(|icon| {
-            let color_image = egui::ColorImage::from_rgba_unmultiplied(
-                [icon.width as usize, icon.height as usize],
-                &icon.rgba,
-            );
-            ctx.load_texture("rakit_logo", color_image, egui::TextureOptions::LINEAR)
-        });
+        let logo_texture = extract_png_from_ico(LOGO_ICO)
+            .and_then(|png| eframe::icon_data::from_png_bytes(png).ok())
+            .map(|icon| {
+                let color_image = egui::ColorImage::from_rgba_unmultiplied(
+                    [icon.width as usize, icon.height as usize],
+                    &icon.rgba,
+                );
+                ctx.load_texture("rakit_logo", color_image, egui::TextureOptions::LINEAR)
+            });
         let splash_texture = eframe::icon_data::from_png_bytes(SPLASH_PNG).ok().map(|img| {
             let color_image = egui::ColorImage::from_rgba_unmultiplied(
                 [img.width as usize, img.height as usize],
