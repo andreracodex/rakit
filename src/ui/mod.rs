@@ -2,6 +2,7 @@ mod apps;
 mod devices;
 mod doctor;
 mod files;
+mod help;
 mod install;
 mod logcat;
 mod tools;
@@ -93,6 +94,7 @@ pub(super) enum Tab {
     Files,
     Tools,
     Doctor,
+    Help,
 }
 
 #[derive(Clone)]
@@ -753,6 +755,7 @@ impl RakitApp {
                 }
             }
             Tab::Doctor => "rakit doctor".to_string(),
+            Tab::Help => "rakit --help".to_string(),
         }
     }
 
@@ -915,7 +918,8 @@ impl RakitApp {
                     (t(self.lang, "Berkas — jelajah file perangkat", "Files — browse device files"), 4),
                     (t(self.lang, "Alat — port forwarding & deep link", "Tools — port forwarding & deep link"), 5),
                     (t(self.lang, "Doctor — cek ADB & server", "Doctor — check ADB & server"), 6),
-                    (t(self.lang, "Muat ulang perangkat (adb devices -l)", "Refresh devices (adb devices -l)"), 7),
+                    (t(self.lang, "Bantuan — kredit, lisensi & kontak", "Help — credits, license & contact"), 7),
+                    (t(self.lang, "Muat ulang perangkat (adb devices -l)", "Refresh devices (adb devices -l)"), 8),
                 ];
 
                 for (label, id) in actions {
@@ -954,7 +958,8 @@ impl RakitApp {
                                 self.refresh_port_forwards();
                             }
                             6 => self.tab = Tab::Doctor,
-                            7 => self.refresh_devices(),
+                            7 => self.tab = Tab::Help,
+                            8 => self.refresh_devices(),
                             _ => {}
                         }
                         self.show_palette = false;
@@ -1006,7 +1011,7 @@ impl eframe::App for RakitApp {
                 Tab::Files => self.refresh_files(),
                 Tab::Tools => self.refresh_port_forwards(),
                 Tab::Doctor => self.refresh_doctor(),
-                Tab::Install | Tab::Logcat => {}
+                Tab::Install | Tab::Logcat | Tab::Help => {}
             }
         }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::L)) && self.tab == Tab::Logcat {
@@ -1030,6 +1035,8 @@ impl eframe::App for RakitApp {
                 Some(Tab::Tools)
             } else if i.key_pressed(Key::Num7) {
                 Some(Tab::Doctor)
+            } else if i.key_pressed(Key::Num8) {
+                Some(Tab::Help)
             } else if i.key_pressed(Key::Tab) {
                 let order = [
                     Tab::Devices,
@@ -1039,6 +1046,7 @@ impl eframe::App for RakitApp {
                     Tab::Files,
                     Tab::Tools,
                     Tab::Doctor,
+                    Tab::Help,
                 ];
                 let idx = order.iter().position(|&t| t == self.tab).unwrap_or(0);
                 let next = if i.modifiers.shift {
@@ -1240,6 +1248,7 @@ impl eframe::App for RakitApp {
                     (Tab::Files, t(self.lang, "Berkas", "Files"), None, "Ctrl+5"),
                     (Tab::Tools, t(self.lang, "Alat", "Tools"), None, "Ctrl+6"),
                     (Tab::Doctor, "Doctor", None, "Ctrl+7"),
+                    (Tab::Help, t(self.lang, "Bantuan", "Help"), None, "Ctrl+8"),
                 ];
 
                 for (tab, label, badge, shortcut) in nav {
@@ -1332,6 +1341,7 @@ impl eframe::App for RakitApp {
                 Tab::Files => self.ui_files(ui),
                 Tab::Tools => self.ui_tools(ui),
                 Tab::Doctor => self.ui_doctor(ui),
+                Tab::Help => self.ui_help(ui),
             });
 
         if self.show_palette {
