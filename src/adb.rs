@@ -179,8 +179,18 @@ pub fn find_adb_in_path() -> Result<PathBuf, RakitError> {
     Err(RakitError::AdbNotFound)
 }
 
+fn new_cmd(program: &Path) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd
+}
+
 fn run_capture(adb: &Path, args: &[&str], context: &str) -> Result<String, RakitError> {
-    let out = Command::new(adb)
+    let out = new_cmd(adb)
         .args(args)
         .output()
         .map_err(|e| RakitError::AdbExec(format!("adb {}", args.join(" ")), e))?;
@@ -215,7 +225,7 @@ pub fn check_server_connection(adb: &Path) -> Result<(), RakitError> {
 }
 
 pub fn restart_server(adb: &Path) -> Result<(), RakitError> {
-    let _ = Command::new(adb).arg("kill-server").output();
+    let _ = new_cmd(adb).arg("kill-server").output();
     run_capture(adb, &["start-server"], "memulai ulang server ADB")?;
     Ok(())
 }
@@ -247,7 +257,7 @@ pub fn wireless_disconnect(adb: &Path, addr: Option<&str>) -> Result<String, Rak
 }
 
 pub fn take_screenshot(adb: &Path, serial: &str, dest: &Path) -> Result<(), RakitError> {
-    let out = Command::new(adb)
+    let out = new_cmd(adb)
         .args(["-s", serial, "exec-out", "screencap", "-p"])
         .output()
         .map_err(|e| RakitError::AdbExec("adb exec-out screencap -p".to_string(), e))?;
@@ -307,7 +317,7 @@ pub fn install_apk_with_options(
 ) -> Result<String, RakitError> {
     let apk_str = apk.to_string_lossy();
     let args = build_install_args(serial, apk_str.as_ref(), opts);
-    let out = Command::new(adb)
+    let out = new_cmd(adb)
         .args(&args)
         .output()
         .map_err(|e| RakitError::AdbExec("adb install".to_string(), e))?;
@@ -344,7 +354,7 @@ pub fn is_signature_mismatch(output: &str) -> bool {
 }
 
 pub fn check_logcat_pid_support(adb: &Path, serial: &str) -> Result<(), RakitError> {
-    let pidof_check = Command::new(adb)
+    let pidof_check = new_cmd(adb)
         .args(["-s", serial, "shell", "command -v pidof"])
         .output()
         .map_err(|e| RakitError::AdbExec("adb shell command -v pidof".to_string(), e))?;
@@ -355,7 +365,7 @@ pub fn check_logcat_pid_support(adb: &Path, serial: &str) -> Result<(), RakitErr
         });
     }
 
-    let help_out = Command::new(adb)
+    let help_out = new_cmd(adb)
         .args(["-s", serial, "logcat", "--help"])
         .output()
         .map_err(|e| RakitError::AdbExec("adb logcat --help".to_string(), e))?;
@@ -375,7 +385,7 @@ pub fn check_logcat_pid_support(adb: &Path, serial: &str) -> Result<(), RakitErr
 }
 
 pub fn find_main_pid(adb: &Path, serial: &str, app_id: &str) -> Result<u32, RakitError> {
-    let out = Command::new(adb)
+    let out = new_cmd(adb)
         .args(["-s", serial, "shell", "pidof", app_id])
         .output()
         .map_err(|e| RakitError::AdbExec("adb shell pidof".to_string(), e))?;
@@ -611,7 +621,7 @@ pub fn parse_wlan_ip(output: &str) -> Option<String> {
                     return Some(ip.to_string());
                 }
             }
-        }
+        };
     }
     None
 }
@@ -840,24 +850,19 @@ pub fn start_screenrecord_process(
     remote_path: &str,
     time_limit_secs: Option<u32>,
 ) -> Result<std::process::Child, RakitError> {
-    let mut cmd = Command::new(adb);
+    let mut cmd = new_cmd(adb);
     cmd.args(["-s", serial, "shell", "screenrecord"]);
     if let Some(secs) = time_limit_secs {
         cmd.args(["--time-limit", &secs.to_string()]);
     }
     cmd.arg(remote_path);
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
     cmd.spawn()
         .map_err(|e| RakitError::AdbExec("adb shell screenrecord".to_string(), e))
 }
 
 pub fn stop_screenrecord_on_device(adb: &Path, serial: &str) {
-    let _ = Command::new(adb)
+    let _ = new_cmd(adb)
         .args(["-s", serial, "shell", "pkill", "-2", "screenrecord"])
         .output();
 }
@@ -1269,7 +1274,7 @@ pub fn install_multiple_apks(
         args.push(p.to_string_lossy().to_string());
     }
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let out = Command::new(adb)
+    let out = new_cmd(adb)
         .args(&arg_refs)
         .output()
         .map_err(|e| RakitError::AdbExec("adb install-multiple".to_string(), e))?;
@@ -1374,7 +1379,7 @@ pub fn find_aapt2(adb: Option<&Path>) -> Option<PathBuf> {
                     return Some(cand);
                 }
             }
-        }
+        };
     }
     None
 }
@@ -1438,6 +1443,110 @@ pub fn create_bugreport(adb: &Path, serial: &str, dest: &Path) -> Result<(), Rak
         "membuat bugreport",
     )?;
     Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MdnsServiceKind {
+    Connect,
+    Pairing,
+    Tcp5555,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredWirelessDevice {
+    pub name: String,
+    pub addr: String,
+    pub kind: MdnsServiceKind,
+}
+
+pub fn parse_mdns_services(output: &str) -> Vec<DiscoveredWirelessDevice> {
+    let mut found = Vec::new();
+    for raw in output.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("List of discovered")
+            || trimmed.starts_with('*')
+        {
+            continue;
+        }
+        let parts: Vec<&str> = trimmed.split_whitespace().collect();
+        if parts.len() < 3 {
+            continue;
+        }
+        let name = parts[0].to_string();
+        let svc = parts[1];
+        let addr = parts[2].to_string();
+        let kind = if svc.contains("_adb-tls-pairing") {
+            MdnsServiceKind::Pairing
+        } else if svc.contains("_adb-tls-connect") || svc.contains("_adb._tcp") {
+            MdnsServiceKind::Connect
+        } else {
+            continue;
+        };
+        if !found.iter().any(|d: &DiscoveredWirelessDevice| d.addr == addr) {
+            found.push(DiscoveredWirelessDevice { name, addr, kind });
+        }
+    }
+    found
+}
+
+fn detect_local_ipv4_prefix() -> Option<[u8; 3]> {
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect("1.1.1.1:80").ok()?;
+    match sock.local_addr().ok()?.ip() {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            Some([o[0], o[1], o[2]])
+        }
+        _ => None,
+    }
+}
+
+pub fn scan_wireless_devices(adb: &Path) -> Result<Vec<DiscoveredWirelessDevice>, RakitError> {
+    let mut results = match run_capture(adb, &["mdns", "services"], "memindai mDNS ADB") {
+        Ok(out) => parse_mdns_services(&out),
+        Err(_) => Vec::new(),
+    };
+
+    if let Some([a, b, c]) = detect_local_ipv4_prefix() {
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        let found_5555 = Arc::new(Mutex::new(Vec::<String>::new()));
+        let mut handles = Vec::new();
+        for chunk_start in (1u8..=254).step_by(32) {
+            let found_ref = Arc::clone(&found_5555);
+            let h = std::thread::spawn(move || {
+                let end = chunk_start.saturating_add(31).min(254);
+                for d in chunk_start..=end {
+                    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(a, b, c, d)), 5555);
+                    if TcpStream::connect_timeout(&addr, Duration::from_millis(180)).is_ok() {
+                        if let Ok(mut g) = found_ref.lock() {
+                            g.push(addr.to_string());
+                        }
+                    }
+                }
+            });
+            handles.push(h);
+        }
+        for h in handles {
+            let _ = h.join();
+        }
+        if let Ok(addrs) = found_5555.lock() {
+            for addr in addrs.iter() {
+                if !results.iter().any(|r| &r.addr == addr) {
+                    results.push(DiscoveredWirelessDevice {
+                        name: "tcpip:5555".to_string(),
+                        addr: addr.clone(),
+                        kind: MdnsServiceKind::Tcp5555,
+                    });
+                }
+            }
+        };
+    }
+
+    Ok(results)
 }
 
 #[cfg(test)]
@@ -1655,5 +1764,30 @@ targetSdkVersion:'34'
         assert_eq!(local.version_name, "2.1.0");
         assert_eq!(local.min_sdk, "24");
         assert_eq!(local.target_sdk, "34");
+    }
+
+    #[test]
+    fn parses_mdns_services_output() {
+        let raw = "\
+List of discovered mdns services
+adb-R58M123-xyz\t_adb-tls-connect._tcp.\t192.168.18.6:33457
+adb-R58M123-xyz\t_adb-tls-pairing._tcp.\t192.168.18.6:37123
+";
+        let list = super::parse_mdns_services(raw);
+        assert_eq!(
+            list,
+            vec![
+                super::DiscoveredWirelessDevice {
+                    name: "adb-R58M123-xyz".to_string(),
+                    addr: "192.168.18.6:33457".to_string(),
+                    kind: super::MdnsServiceKind::Connect,
+                },
+                super::DiscoveredWirelessDevice {
+                    name: "adb-R58M123-xyz".to_string(),
+                    addr: "192.168.18.6:37123".to_string(),
+                    kind: super::MdnsServiceKind::Pairing,
+                },
+            ]
+        );
     }
 }

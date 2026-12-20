@@ -7,12 +7,12 @@ use eframe::egui::{
     self, Align, Color32, FontId, Frame, Layout, Margin, RichText, Rounding, Stroke, TextEdit,
 };
 
-use crate::adb;
+use crate::adb::{self, MdnsServiceKind};
 use crate::device::select_device;
 
 use super::{
-    banner, t, BgMsg, RakitApp, Tab, AMBER, AMBER_BG, AMBER_BORDER, BG_CARD, BG_PANEL, BORDER,
-    GREEN, RED, RED_BG, RED_BORDER, TEXT_MUTED, TEXT_PRI,
+    banner, t, BgMsg, RakitApp, Tab, AMBER, AMBER_BG, AMBER_BORDER, BG_CARD, BG_PANEL, BLUE,
+    BORDER, GREEN, RED, RED_BG, RED_BORDER, TEXT_MUTED, TEXT_PRI,
 };
 
 impl RakitApp {
@@ -117,6 +117,24 @@ impl RakitApp {
                 })
                 .map_err(|e| e.to_string());
             let _ = tx.send(BgMsg::DeviceToolDone(res, true));
+            ctx.request_repaint();
+        });
+    }
+
+    pub(super) fn run_wireless_scan(&mut self) {
+        if self.wireless_scanning {
+            return;
+        }
+        self.wireless_scanning = true;
+        self.device_tool_result = None;
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        let custom_adb = self.custom_adb_path.clone();
+        thread::spawn(move || {
+            let res = adb::find_adb(custom_adb.as_deref())
+                .and_then(|p| adb::scan_wireless_devices(&p))
+                .map_err(|e| e.to_string());
+            let _ = tx.send(BgMsg::WirelessScanDone(res));
             ctx.request_repaint();
         });
     }
@@ -315,149 +333,215 @@ impl RakitApp {
             return;
         }
 
-        let mut pick_serial: Option<String> = None;
+        let mut pick_serial: Option<Option<String>> = None;
         let mut open_logcat_serial: Option<String> = None;
         let mut screenshot_target: Option<String> = None;
         let mut record_target: Option<String> = None;
         let mut mirror_target: Option<String> = None;
         let mut stop_record = false;
 
-        Frame::none()
-            .fill(BG_PANEL)
-            .stroke(Stroke::new(1.0_f32, BORDER))
-            .rounding(Rounding::same(6.0))
+        egui::ScrollArea::vertical()
+            .id_salt("devices_main_scroll")
             .show(ui, |ui| {
                 Frame::none()
-                    .fill(BG_CARD)
-                    .inner_margin(Margin::symmetric(14.0, 9.0))
+                    .fill(BG_PANEL)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .rounding(Rounding::same(6.0))
                     .show(ui, |ui| {
-                        ui.columns(4, |cols| {
-                            cols[0].label(RichText::new("SERIAL").monospace().size(11.0).color(TEXT_MUTED));
-                            cols[1].label(RichText::new("STATUS").monospace().size(11.0).color(TEXT_MUTED));
-                            cols[2].label(RichText::new("MODEL").monospace().size(11.0).color(TEXT_MUTED));
-                            cols[3].horizontal(|ui| {
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(
-                                        RichText::new(t(self.lang, "AKSI", "ACTIONS"))
-                                            .monospace()
-                                            .size(11.0)
-                                            .color(TEXT_MUTED),
+                        let table_w = ui.available_width();
+                        Frame::none()
+                            .fill(BG_CARD)
+                            .inner_margin(Margin::symmetric(14.0, 9.0))
+                            .show(ui, |ui| {
+                                ui.set_width((table_w - 28.0).max(100.0));
+                                ui.horizontal(|ui| {
+                                    ui.add_sized(
+                                        [175.0, 16.0],
+                                        egui::Label::new(
+                                            RichText::new("SERIAL").monospace().size(11.0).color(TEXT_MUTED),
+                                        ),
                                     );
-                                });
-                            });
-                        });
-                    });
-
-                for (idx, d) in self.devices.iter().enumerate() {
-                    if idx > 0 {
-                        ui.separator();
-                    }
-                    let is_selected = self.selected_serial.as_deref() == Some(d.serial.as_str());
-                    let row_fill = if is_selected {
-                        Color32::from_rgb(20, 27, 36)
-                    } else {
-                        BG_PANEL
-                    };
-                    Frame::none()
-                        .fill(row_fill)
-                        .inner_margin(Margin::symmetric(14.0, 10.0))
-                        .show(ui, |ui| {
-                            ui.columns(4, |cols| {
-                                cols[0].label(RichText::new(&d.serial).monospace().size(12.5).color(TEXT_PRI));
-
-                                let (dot, st_col) = match d.state.as_str() {
-                                    "device" => (GREEN, GREEN),
-                                    "unauthorized" => (AMBER, AMBER),
-                                    _ => (RED, RED),
-                                };
-                                cols[1].horizontal(|ui| {
-                                    ui.label(RichText::new("●").size(9.0).color(dot));
-                                    ui.label(RichText::new(&d.state).monospace().size(12.5).color(st_col));
-                                });
-
-                                cols[2].label(
-                                    RichText::new(d.model.as_deref().unwrap_or("-"))
-                                        .monospace()
-                                        .size(12.5)
-                                        .color(TEXT_MUTED),
-                                );
-
-                                cols[3].horizontal(|ui| {
+                                    ui.add_sized(
+                                        [100.0, 16.0],
+                                        egui::Label::new(
+                                            RichText::new("STATUS").monospace().size(11.0).color(TEXT_MUTED),
+                                        ),
+                                    );
+                                    ui.add_sized(
+                                        [120.0, 16.0],
+                                        egui::Label::new(
+                                            RichText::new("MODEL").monospace().size(11.0).color(TEXT_MUTED),
+                                        ),
+                                    );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        let is_rec_this = self.screenrecord_active
-                                            && self.screenrecord_serial.as_deref() == Some(d.serial.as_str());
-                                        if is_rec_this {
-                                            let elapsed = self
-                                                .screenrecord_started_at
-                                                .map(|s| s.elapsed().as_secs())
-                                                .unwrap_or(0);
-                                            if ui
-                                                .button(
-                                                    RichText::new(format!(
-                                                        "■ {} ({}s)",
-                                                        t(self.lang, "Hentikan", "Stop"),
-                                                        elapsed
-                                                    ))
-                                                    .color(RED),
-                                                )
-                                                .clicked()
-                                            {
-                                                stop_record = true;
-                                            }
-                                        } else if ui
-                                            .add_enabled(
-                                                d.state == "device"
-                                                    && !self.device_tool_busy
-                                                    && !self.screenrecord_active,
-                                                egui::Button::new(t(self.lang, "Rekam", "Record")),
-                                            )
-                                            .clicked()
-                                        {
-                                            record_target = Some(d.serial.clone());
-                                        }
-
-                                        if ui
-                                            .add_enabled(
-                                                d.state == "device" && !self.device_tool_busy,
-                                                egui::Button::new(t(
-                                                    self.lang,
-                                                    "Tangkapan Layar",
-                                                    "Screenshot",
-                                                )),
-                                            )
-                                            .clicked()
-                                        {
-                                            screenshot_target = Some(d.serial.clone());
-                                        }
-                                        if ui.button("Logcat").clicked() {
-                                            open_logcat_serial = Some(d.serial.clone());
-                                        }
-                                        let mirror_btn = ui
-                                            .add_enabled(
-                                                d.state == "device" && self.scrcpy_path.is_some(),
-                                                egui::Button::new("Mirror"),
-                                            )
-                                            .on_disabled_hover_text(t(
-                                                self.lang,
-                                                "Pasang scrcpy di PATH untuk mengaktifkan Mirror",
-                                                "Install scrcpy in PATH to enable Mirror",
-                                            ));
-                                        if mirror_btn.clicked() {
-                                            mirror_target = Some(d.serial.clone());
-                                        }
-                                        let pakai_lbl = if is_selected {
-                                            t(self.lang, "Dipakai ✓", "Active ✓")
-                                        } else {
-                                            t(self.lang, "Pakai", "Use")
-                                        };
-                                        if ui.button(pakai_lbl).clicked() {
-                                            pick_serial = Some(d.serial.clone());
-                                        }
+                                        ui.label(
+                                            RichText::new(t(self.lang, "AKSI", "ACTIONS"))
+                                                .monospace()
+                                                .size(11.0)
+                                                .color(TEXT_MUTED),
+                                        );
                                     });
                                 });
                             });
-                        });
-                }
+
+                        for (idx, d) in self.devices.iter().enumerate() {
+                            if idx > 0 {
+                                ui.separator();
+                            }
+                            let is_selected = self.selected_serial.as_deref() == Some(d.serial.as_str());
+                            let row_fill = if is_selected {
+                                Color32::from_rgb(20, 27, 36)
+                            } else {
+                                BG_PANEL
+                            };
+                            Frame::none()
+                                .fill(row_fill)
+                                .inner_margin(Margin::symmetric(14.0, 10.0))
+                                .show(ui, |ui| {
+                                    ui.set_width((table_w - 28.0).max(100.0));
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.add_sized(
+                                            [175.0, 20.0],
+                                            egui::Label::new(
+                                                RichText::new(&d.serial)
+                                                    .monospace()
+                                                    .size(12.5)
+                                                    .color(TEXT_PRI),
+                                            ),
+                                        );
+
+                                        let (dot, st_col) = match d.state.as_str() {
+                                            "device" => (GREEN, GREEN),
+                                            "unauthorized" => (AMBER, AMBER),
+                                            _ => (RED, RED),
+                                        };
+                                        ui.allocate_ui(egui::vec2(100.0, 20.0), |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.label(RichText::new("●").size(9.0).color(dot));
+                                                ui.label(
+                                                    RichText::new(&d.state)
+                                                        .monospace()
+                                                        .size(12.5)
+                                                        .color(st_col),
+                                                );
+                                            });
+                                        });
+
+                                        ui.add_sized(
+                                            [120.0, 20.0],
+                                            egui::Label::new(
+                                                RichText::new(d.model.as_deref().unwrap_or("-"))
+                                                    .monospace()
+                                                    .size(12.5)
+                                                    .color(TEXT_MUTED),
+                                            ),
+                                        );
+
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            let is_rec_this = self.screenrecord_active
+                                                && self.screenrecord_serial.as_deref()
+                                                    == Some(d.serial.as_str());
+                                            if is_rec_this {
+                                                let elapsed = self
+                                                    .screenrecord_started_at
+                                                    .map(|s| s.elapsed().as_secs())
+                                                    .unwrap_or(0);
+                                                if ui
+                                                    .button(
+                                                        RichText::new(format!(
+                                                            "■ {} ({}s)",
+                                                            t(self.lang, "Hentikan", "Stop"),
+                                                            elapsed
+                                                        ))
+                                                        .color(RED),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    stop_record = true;
+                                                }
+                                            } else if ui
+                                                .add_enabled(
+                                                    d.state == "device"
+                                                        && !self.device_tool_busy
+                                                        && !self.screenrecord_active,
+                                                    egui::Button::new(t(
+                                                        self.lang,
+                                                        "Rekam",
+                                                        "Record",
+                                                    )),
+                                                )
+                                                .clicked()
+                                            {
+                                                record_target = Some(d.serial.clone());
+                                            }
+
+                                            if ui
+                                                .add_enabled(
+                                                    d.state == "device" && !self.device_tool_busy,
+                                                    egui::Button::new(t(
+                                                        self.lang,
+                                                        "Tangkapan Layar",
+                                                        "Screenshot",
+                                                    )),
+                                                )
+                                                .clicked()
+                                            {
+                                                screenshot_target = Some(d.serial.clone());
+                                            }
+                                            if ui.button("Logcat").clicked() {
+                                                open_logcat_serial = Some(d.serial.clone());
+                                            }
+                                            let mirror_btn = ui
+                                                .add_enabled(
+                                                    d.state == "device"
+                                                        && self.scrcpy_path.is_some(),
+                                                    egui::Button::new("Mirror"),
+                                                )
+                                                .on_disabled_hover_text(t(
+                                                    self.lang,
+                                                    "Pasang scrcpy di PATH untuk mengaktifkan Mirror",
+                                                    "Install scrcpy in PATH to enable Mirror",
+                                                ));
+                                            if mirror_btn.clicked() {
+                                                mirror_target = Some(d.serial.clone());
+                                            }
+                                            let pakai_lbl = if is_selected {
+                                                t(self.lang, "Dipakai *", "Active *")
+                                            } else {
+                                                t(self.lang, "Pakai", "Use")
+                                            };
+                                            let pakai_btn = ui.button(pakai_lbl).on_hover_text(
+                                                if is_selected {
+                                                    t(
+                                                        self.lang,
+                                                        "Klik untuk nonaktifkan (--serial Auto)",
+                                                        "Click to deactivate (--serial Auto)",
+                                                    )
+                                                } else {
+                                                    t(
+                                                        self.lang,
+                                                        "Pilih perangkat ini (--serial)",
+                                                        "Select this device (--serial)",
+                                                    )
+                                                },
+                                            );
+                                            if pakai_btn.clicked() {
+                                                if is_selected {
+                                                    pick_serial = Some(None);
+                                                } else {
+                                                    pick_serial = Some(Some(d.serial.clone()));
+                                                }
+                                            }
+                                        });
+                                    });
+                                });
+                        }
+                    });
+
+                ui.add_space(12.0);
+                self.ui_device_details_card(ui);
+                ui.add_space(12.0);
+                self.ui_wireless_adb_card(ui);
             });
 
         if stop_record {
@@ -466,9 +550,11 @@ impl RakitApp {
         if let Some(serial) = mirror_target {
             self.run_mirror_scrcpy(serial);
         }
-        if let Some(s) = pick_serial {
-            self.selected_serial = Some(s.clone());
-            self.refresh_device_details(s);
+        if let Some(next_serial) = pick_serial {
+            self.selected_serial = next_serial.clone();
+            if let Some(s) = next_serial {
+                self.refresh_device_details(s);
+            }
         }
         if let Some(s) = open_logcat_serial {
             self.selected_serial = Some(s);
@@ -492,11 +578,6 @@ impl RakitApp {
                 self.start_screenrecord(serial, dest);
             }
         }
-
-        ui.add_space(12.0);
-        self.ui_device_details_card(ui);
-        ui.add_space(12.0);
-        self.ui_wireless_adb_card(ui);
     }
 
     fn ui_device_details_card(&mut self, ui: &mut egui::Ui) {
@@ -506,6 +587,22 @@ impl RakitApp {
         let Some(dev) = active_dev else {
             return;
         };
+
+        if !self.show_device_details {
+            ui.horizontal(|ui| {
+                if ui
+                    .small_button(t(
+                        self.lang,
+                        "+ Tampilkan Info Detail Perangkat",
+                        "+ Show Device Details",
+                    ))
+                    .clicked()
+                {
+                    self.show_device_details = true;
+                }
+            });
+            return;
+        }
 
         let needs_fetch = self
             .device_details
@@ -535,6 +632,12 @@ impl RakitApp {
                         .color(TEXT_PRI),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(egui::Button::new(t(self.lang, "Tutup", "Hide")).small())
+                            .clicked()
+                        {
+                            self.show_device_details = false;
+                        }
                         let lbl = if self.device_details_loading {
                             t(self.lang, "Memuat...", "Loading...")
                         } else {
@@ -644,12 +747,30 @@ impl RakitApp {
             .inner_margin(Margin::symmetric(14.0, 12.0))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new("Wireless ADB (Wi-Fi)")
-                        .strong()
-                        .size(13.5)
-                        .color(TEXT_PRI),
-                );
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Wireless ADB (Wi-Fi)")
+                            .strong()
+                            .size(13.5)
+                            .color(TEXT_PRI),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let scan_lbl = if self.wireless_scanning {
+                            t(self.lang, "Memindai...", "Scanning...")
+                        } else {
+                            t(self.lang, "Pindai Jaringan", "Scan Network")
+                        };
+                        if ui
+                            .add_enabled(
+                                !self.wireless_scanning && !self.device_tool_busy,
+                                egui::Button::new(scan_lbl).small(),
+                            )
+                            .clicked()
+                        {
+                            self.run_wireless_scan();
+                        }
+                    });
+                });
                 ui.add_space(6.0);
 
                 ui.horizontal_wrapped(|ui| {
@@ -727,6 +848,80 @@ impl RakitApp {
                             }
                         }
                     });
+                }
+
+                if self.wireless_scan_done_once {
+                    ui.add_space(8.0);
+                    if self.wireless_discovered.is_empty() {
+                        ui.label(
+                            RichText::new(t(
+                                self.lang,
+                                "Tidak ada perangkat Wireless ADB ditemukan di jaringan (pastikan Wireless Debugging aktif).",
+                                "No Wireless ADB devices found on the network (ensure Wireless Debugging is enabled).",
+                            ))
+                            .size(11.5)
+                            .color(TEXT_MUTED),
+                        );
+                    } else {
+                        let mut connect_now: Option<String> = None;
+                        let mut fill_pair: Option<String> = None;
+                        for item in &self.wireless_discovered {
+                            Frame::none()
+                                .fill(BG_CARD)
+                                .stroke(Stroke::new(1.0_f32, BORDER))
+                                .rounding(Rounding::same(4.0))
+                                .inner_margin(Margin::symmetric(10.0, 5.0))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let (tag, col) = match item.kind {
+                                            MdnsServiceKind::Connect => ("CONNECT", GREEN),
+                                            MdnsServiceKind::Pairing => ("PAIRING", AMBER),
+                                            MdnsServiceKind::Tcp5555 => ("TCP:5555", BLUE),
+                                        };
+                                        ui.label(
+                                            RichText::new(tag).monospace().strong().size(11.0).color(col),
+                                        );
+                                        ui.label(
+                                            RichText::new(&item.addr).monospace().size(12.0).color(TEXT_PRI),
+                                        );
+                                        ui.label(
+                                            RichText::new(format!("({})", item.name))
+                                                .monospace()
+                                                .size(11.0)
+                                                .color(TEXT_MUTED),
+                                        );
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            match item.kind {
+                                                MdnsServiceKind::Connect | MdnsServiceKind::Tcp5555 => {
+                                                    if ui
+                                                        .small_button(t(self.lang, "Sambungkan", "Connect"))
+                                                        .clicked()
+                                                    {
+                                                        connect_now = Some(item.addr.clone());
+                                                    }
+                                                }
+                                                MdnsServiceKind::Pairing => {
+                                                    if ui
+                                                        .small_button(t(self.lang, "Isi Pairing", "Fill Pair"))
+                                                        .clicked()
+                                                    {
+                                                        fill_pair = Some(item.addr.clone());
+                                                    }
+                                                }
+                                            }
+                                        });
+                                    });
+                                });
+                            ui.add_space(3.0);
+                        }
+                        if let Some(addr) = connect_now {
+                            self.wireless_addr = addr;
+                            self.run_wireless_connect();
+                        }
+                        if let Some(addr) = fill_pair {
+                            self.wireless_pair_addr = addr;
+                        }
+                    }
                 }
 
                 if let Some(res) = &self.device_tool_result {

@@ -20,8 +20,8 @@ use eframe::egui::{
 };
 
 use crate::adb::{
-    self, DeviceDetails, ForwardDirection, LocalApkInfo, PackageInfo, PortForwardRule,
-    RemoteFileEntry,
+    self, DeviceDetails, DiscoveredWirelessDevice, ForwardDirection, LocalApkInfo, PackageInfo,
+    PortForwardRule, RemoteFileEntry,
 };
 use crate::config::{Lang, RakitConfig};
 use crate::device::Device;
@@ -89,6 +89,7 @@ pub(super) enum BgMsg {
     DevicesDone(Result<Vec<Device>, String>),
     DeviceDetailsDone(String, Result<DeviceDetails, String>),
     DeviceToolDone(Result<String, String>, bool),
+    WirelessScanDone(Result<Vec<DiscoveredWirelessDevice>, String>),
     ScreenRecordDone(Result<String, String>),
     InstallDone(Result<String, String>),
     LocalApkInfoDone(Result<LocalApkInfo, String>),
@@ -111,6 +112,7 @@ pub(super) struct DoctorState {
     pub(super) adb_version_short: Option<String>,
     pub(super) adb_version_lines: Vec<String>,
     pub(super) server_ok: bool,
+    pub(super) scrcpy_path: Option<PathBuf>,
     pub(super) error: Option<String>,
 }
 
@@ -189,12 +191,16 @@ pub(super) struct RakitApp {
     pub(super) wireless_history: Vec<String>,
     pub(super) wireless_pair_addr: String,
     pub(super) wireless_pair_code: String,
+    pub(super) wireless_scanning: bool,
+    pub(super) wireless_discovered: Vec<DiscoveredWirelessDevice>,
+    pub(super) wireless_scan_done_once: bool,
     pub(super) scrcpy_path: Option<PathBuf>,
     pub(super) device_tool_busy: bool,
     pub(super) device_tool_result: Option<Result<String, String>>,
     pub(super) device_details: Option<DeviceDetails>,
     pub(super) device_details_loading: bool,
     pub(super) device_details_error: Option<String>,
+    pub(super) show_device_details: bool,
     pub(super) screenrecord_active: bool,
     pub(super) screenrecord_serial: Option<String>,
     pub(super) screenrecord_started_at: Option<Instant>,
@@ -305,12 +311,16 @@ impl RakitApp {
             wireless_history: cfg.wireless_history,
             wireless_pair_addr: String::new(),
             wireless_pair_code: String::new(),
-            scrcpy_path: adb::find_scrcpy(),
+            wireless_scanning: false,
+            wireless_discovered: Vec::new(),
+            wireless_scan_done_once: false,
+            scrcpy_path: None,
             device_tool_busy: false,
             device_tool_result: None,
             device_details: None,
             device_details_loading: false,
             device_details_error: None,
+            show_device_details: true,
             screenrecord_active: false,
             screenrecord_serial: None,
             screenrecord_started_at: None,
@@ -439,9 +449,13 @@ impl RakitApp {
     fn drain_messages(&mut self) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
-                BgMsg::DoctorDone(st) => self.doctor = st,
+                BgMsg::DoctorDone(st) => {
+                    self.scrcpy_path = st.scrcpy_path.clone();
+                    self.doctor = st;
+                }
                 BgMsg::ServerRestarted(st) => {
                     self.restarting_server = false;
+                    self.scrcpy_path = st.scrcpy_path.clone();
                     self.doctor = st;
                     self.refresh_devices();
                 }
@@ -472,6 +486,14 @@ impl RakitApp {
                     self.device_tool_result = Some(res);
                     if should_refresh {
                         self.refresh_devices();
+                    }
+                }
+                BgMsg::WirelessScanDone(res) => {
+                    self.wireless_scanning = false;
+                    self.wireless_scan_done_once = true;
+                    match res {
+                        Ok(list) => self.wireless_discovered = list,
+                        Err(e) => self.device_tool_result = Some(Err(e)),
                     }
                 }
                 BgMsg::ScreenRecordDone(res) => {
@@ -685,7 +707,7 @@ impl RakitApp {
             .contains(&q.to_ascii_lowercase())
     }
 
-    fn ui_splash(&self, ctx: &egui::Context) {
+    fn ui_splash_overlay(&self, ctx: &egui::Context, alpha: f32) {
         let total = self
             .splash_until
             .saturating_duration_since(self.splash_started)
@@ -693,55 +715,67 @@ impl RakitApp {
             .max(0.1);
         let elapsed = self.splash_started.elapsed().as_secs_f32();
         let progress = (elapsed / total).clamp(0.0, 1.0);
+        let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let bg = Color32::from_rgba_unmultiplied(BG_MAIN.r(), BG_MAIN.g(), BG_MAIN.b(), a);
+        let card = Color32::from_rgba_unmultiplied(BG_CARD.r(), BG_CARD.g(), BG_CARD.b(), a);
+        let pri = Color32::from_rgba_unmultiplied(TEXT_PRI.r(), TEXT_PRI.g(), TEXT_PRI.b(), a);
+        let muted = Color32::from_rgba_unmultiplied(TEXT_MUTED.r(), TEXT_MUTED.g(), TEXT_MUTED.b(), a);
+        let green = Color32::from_rgba_unmultiplied(GREEN.r(), GREEN.g(), GREEN.b(), a);
+        let white_tint = Color32::from_rgba_unmultiplied(255, 255, 255, a);
 
-        egui::CentralPanel::default()
-            .frame(Frame::none().fill(BG_MAIN))
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("rakit_splash_overlay"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
             .show(ctx, |ui| {
-                ui.vertical_centered(|ui| {
-                    let avail_h = ui.available_height();
-                    ui.add_space((avail_h * 0.30).max(40.0));
+                ui.set_min_size(screen.size());
+                ui.painter().rect_filled(screen, Rounding::ZERO, bg);
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(screen), |ui| {
+                    ui.vertical_centered(|ui| {
+                        let avail_h = ui.available_height();
+                        ui.add_space((avail_h * 0.30).max(40.0));
 
-                    if let Some(tex) = &self.logo_texture {
-                        ui.add(
-                            egui::Image::new(tex)
-                                .fit_to_exact_size(Vec2::splat(80.0))
-                                .rounding(Rounding::same(14.0)),
+                        if let Some(tex) = &self.logo_texture {
+                            ui.add(
+                                egui::Image::new(tex)
+                                    .fit_to_exact_size(Vec2::splat(80.0))
+                                    .rounding(Rounding::same(14.0))
+                                    .tint(white_tint),
+                            );
+                            ui.add_space(14.0);
+                        }
+
+                        ui.label(RichText::new("rakit").strong().size(28.0).color(pri));
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("v0.1 · Android Dev Tool via ADB")
+                                .monospace()
+                                .size(12.5)
+                                .color(muted),
                         );
-                        ui.add_space(14.0);
-                    }
+                        ui.add_space(22.0);
 
-                    ui.label(RichText::new("rakit").strong().size(28.0).color(TEXT_PRI));
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new("v0.1 · Android Dev Tool via ADB")
+                        let bar_w = 240.0;
+                        let bar_h = 5.0;
+                        let (rect, _) =
+                            ui.allocate_exact_size(Vec2::new(bar_w, bar_h), egui::Sense::hover());
+                        ui.painter().rect_filled(rect, Rounding::same(3.0), card);
+                        let mut fill_rect = rect;
+                        fill_rect.set_width(bar_w * progress);
+                        ui.painter().rect_filled(fill_rect, Rounding::same(3.0), green);
+
+                        ui.add_space(12.0);
+                        ui.label(
+                            RichText::new(t(
+                                self.lang,
+                                "Memeriksa ADB & memindai perangkat...",
+                                "Checking ADB & scanning devices...",
+                            ))
                             .monospace()
-                            .size(12.5)
-                            .color(TEXT_MUTED),
-                    );
-                    ui.add_space(22.0);
-
-                    let bar_w = 240.0;
-                    let bar_h = 5.0;
-                    let (rect, _) =
-                        ui.allocate_exact_size(Vec2::new(bar_w, bar_h), egui::Sense::hover());
-                    ui.painter()
-                        .rect_filled(rect, Rounding::same(3.0), BG_CARD);
-                    let mut fill_rect = rect;
-                    fill_rect.set_width(bar_w * progress);
-                    ui.painter()
-                        .rect_filled(fill_rect, Rounding::same(3.0), GREEN);
-
-                    ui.add_space(12.0);
-                    ui.label(
-                        RichText::new(t(
-                            self.lang,
-                            "Memeriksa ADB & memindai perangkat...",
-                            "Checking ADB & scanning devices...",
-                        ))
-                        .monospace()
-                        .size(11.5)
-                        .color(TEXT_MUTED),
-                    );
+                            .size(11.5)
+                            .color(muted),
+                        );
+                    });
                 });
             });
     }
@@ -830,16 +864,24 @@ impl eframe::App for RakitApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_messages();
 
-        if Instant::now() < self.splash_until {
-            self.ui_splash(ctx);
-            ctx.request_repaint_after(Duration::from_millis(16));
-            return;
-        }
+        let now = Instant::now();
+        let fade_duration = Duration::from_millis(240);
+        let fade_end = self.splash_until + fade_duration;
+        let splash_alpha = if now < self.splash_until {
+            1.0
+        } else if now < fade_end {
+            1.0 - (now.duration_since(self.splash_until).as_secs_f32()
+                / fade_duration.as_secs_f32())
+        } else {
+            0.0
+        };
 
         if self.last_poll.elapsed() >= Duration::from_secs(3) {
             self.refresh_devices();
         }
-        if self.screenrecord_active {
+        if splash_alpha > 0.0 {
+            ctx.request_repaint();
+        } else if self.screenrecord_active {
             ctx.request_repaint_after(Duration::from_millis(250));
         } else {
             ctx.request_repaint_after(Duration::from_secs(3));
@@ -1149,6 +1191,10 @@ impl eframe::App for RakitApp {
 
         if self.show_palette {
             self.ui_palette(ctx);
+        }
+
+        if splash_alpha > 0.0 {
+            self.ui_splash_overlay(ctx, splash_alpha);
         }
     }
 

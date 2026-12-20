@@ -15,7 +15,10 @@ impl RakitApp {
         let ctx = self.ctx.clone();
         let custom_adb = self.custom_adb_path.clone();
         thread::spawn(move || {
-            let mut st = DoctorState::default();
+            let mut st = DoctorState {
+                scrcpy_path: adb::find_scrcpy(),
+                ..Default::default()
+            };
             match adb::find_adb(custom_adb.as_deref()) {
                 Ok(path) => {
                     st.adb_path = Some(path.clone());
@@ -57,7 +60,10 @@ impl RakitApp {
         let ctx = self.ctx.clone();
         let custom_adb = self.custom_adb_path.clone();
         thread::spawn(move || {
-            let mut st = DoctorState::default();
+            let mut st = DoctorState {
+                scrcpy_path: adb::find_scrcpy(),
+                ..Default::default()
+            };
             match adb::find_adb(custom_adb.as_deref()) {
                 Ok(path) => {
                     st.adb_path = Some(path.clone());
