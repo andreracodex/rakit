@@ -120,7 +120,35 @@ pub fn inspect_apk_contents(apk: &Path) -> Result<ApkZipSummary, RakitError> {
     })
 }
 
+fn extra_tool_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(exe) = env::current_exe() {
+        if let Some(base) = exe.parent() {
+            dirs.push(base.join("tools").join("jadx").join("bin"));
+            dirs.push(base.join("jadx").join("bin"));
+            dirs.push(base.join("tools").join("apktool"));
+            dirs.push(base.join("apktool"));
+            dirs.push(base.join("tools"));
+            dirs.push(base.to_path_buf());
+        }
+    }
+    if let Ok(cwd) = env::current_dir() {
+        dirs.push(cwd.join("tools").join("jadx").join("bin"));
+        dirs.push(cwd.join("tools").join("apktool"));
+        dirs.push(cwd.join("tools"));
+    }
+    dirs
+}
+
 pub fn find_tool_in_path(candidates: &[&str]) -> Option<PathBuf> {
+    for dir in extra_tool_dirs() {
+        for name in candidates {
+            let p = dir.join(name);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
     let path_var = env::var_os("PATH")?;
     for dir in env::split_paths(&path_var) {
         for name in candidates {
@@ -150,11 +178,27 @@ pub fn find_jadx_cli() -> Option<PathBuf> {
 }
 
 pub fn find_apktool() -> Option<PathBuf> {
-    if cfg!(windows) {
-        find_tool_in_path(&["apktool.bat", "apktool.exe", "apktool.cmd"])
+    let script = if cfg!(windows) {
+        find_tool_in_path(&["apktool.bat", "apktool.exe", "apktool.cmd", "apktool.jar"])
     } else {
-        find_tool_in_path(&["apktool"])
+        find_tool_in_path(&["apktool", "apktool.jar"])
+    };
+    if script.is_some() {
+        return script;
     }
+    for dir in extra_tool_dirs() {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    if name.starts_with("apktool") && name.ends_with(".jar") && p.is_file() {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 fn new_tool_cmd(program: &Path) -> Command {
@@ -183,16 +227,37 @@ pub fn decompile_with_apktool(
     apk: &Path,
     out_dir: &Path,
 ) -> Result<String, RakitError> {
-    let out = new_tool_cmd(apktool)
-        .args([
-            "d",
-            "-f",
-            &apk.to_string_lossy(),
-            "-o",
-            &out_dir.to_string_lossy(),
-        ])
-        .output()
-        .map_err(|e| RakitError::AdbExec("apktool".to_string(), e))?;
+    let is_jar = apktool
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("jar"))
+        .unwrap_or(false);
+
+    let out = if is_jar {
+        new_tool_cmd(Path::new("java"))
+            .args([
+                "-jar",
+                &apktool.to_string_lossy(),
+                "d",
+                "-f",
+                &apk.to_string_lossy(),
+                "-o",
+                &out_dir.to_string_lossy(),
+            ])
+            .output()
+            .map_err(|e| RakitError::AdbExec("java -jar apktool".to_string(), e))?
+    } else {
+        new_tool_cmd(apktool)
+            .args([
+                "d",
+                "-f",
+                &apk.to_string_lossy(),
+                "-o",
+                &out_dir.to_string_lossy(),
+            ])
+            .output()
+            .map_err(|e| RakitError::AdbExec("apktool".to_string(), e))?
+    };
 
     let combined = format!(
         "{}\n{}",

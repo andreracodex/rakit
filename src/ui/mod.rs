@@ -37,6 +37,7 @@ pub(super) fn t(lang: Lang, id: &'static str, en: &'static str) -> &'static str 
 
 pub(super) const MAX_LOG_LINES: usize = 4000;
 const LOGO_PNG: &[u8] = include_bytes!("../../screen/android-chrome-192x192.png");
+const SPLASH_PNG: &[u8] = include_bytes!("../../screen/rakit-splash.png");
 
 #[cfg(windows)]
 pub(super) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -173,6 +174,7 @@ fn apply_theme(ctx: &egui::Context) {
 pub(super) struct RakitApp {
     pub(super) ctx: egui::Context,
     pub(super) logo_texture: Option<egui::TextureHandle>,
+    pub(super) splash_texture: Option<egui::TextureHandle>,
     pub(super) splash_started: Instant,
     pub(super) splash_until: Instant,
     pub(super) tx: Sender<BgMsg>,
@@ -300,6 +302,13 @@ impl RakitApp {
             );
             ctx.load_texture("rakit_logo", color_image, egui::TextureOptions::LINEAR)
         });
+        let splash_texture = eframe::icon_data::from_png_bytes(SPLASH_PNG).ok().map(|img| {
+            let color_image = egui::ColorImage::from_rgba_unmultiplied(
+                [img.width as usize, img.height as usize],
+                &img.rgba,
+            );
+            ctx.load_texture("rakit_splash", color_image, egui::TextureOptions::LINEAR)
+        });
         let (tx, rx) = mpsc::channel();
         let cfg = RakitConfig::load();
         let initial_apk = cfg.apk_history.first().cloned().unwrap_or_default();
@@ -307,6 +316,7 @@ impl RakitApp {
         let mut app = Self {
             ctx,
             logo_texture,
+            splash_texture,
             splash_started: now,
             splash_until: now + Duration::from_millis(1100),
             tx,
@@ -791,30 +801,30 @@ impl RakitApp {
                 ui.painter().rect_filled(screen, Rounding::ZERO, bg);
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(screen), |ui| {
                     ui.vertical_centered(|ui| {
+                        let avail_w = ui.available_width();
                         let avail_h = ui.available_height();
-                        ui.add_space((avail_h * 0.30).max(40.0));
 
-                        if let Some(tex) = &self.logo_texture {
+                        if let Some(tex) = &self.splash_texture {
+                            let max_w = (avail_w * 0.86).min(860.0);
+                            let max_h = (avail_h * 0.72).max(200.0);
+                            let img_w = max_w.min(max_h * (16.0 / 9.0));
+                            let img_h = img_w * (9.0 / 16.0);
+                            let top_pad = ((avail_h - img_h - 64.0) * 0.5).max(16.0);
+                            ui.add_space(top_pad);
                             ui.add(
                                 egui::Image::new(tex)
-                                    .fit_to_exact_size(Vec2::splat(80.0))
-                                    .rounding(Rounding::same(14.0))
+                                    .fit_to_exact_size(Vec2::new(img_w, img_h))
+                                    .rounding(Rounding::same(10.0))
                                     .tint(white_tint),
                             );
-                            ui.add_space(14.0);
+                            ui.add_space(16.0);
+                        } else {
+                            ui.add_space((avail_h * 0.35).max(40.0));
+                            ui.label(RichText::new("rakit").strong().size(28.0).color(pri));
+                            ui.add_space(16.0);
                         }
 
-                        ui.label(RichText::new("rakit").strong().size(28.0).color(pri));
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new("v0.1 · Android Dev Tool via ADB")
-                                .monospace()
-                                .size(12.5)
-                                .color(muted),
-                        );
-                        ui.add_space(22.0);
-
-                        let bar_w = 240.0;
+                        let bar_w = 280.0;
                         let bar_h = 5.0;
                         let (rect, _) =
                             ui.allocate_exact_size(Vec2::new(bar_w, bar_h), egui::Sense::hover());
@@ -823,7 +833,7 @@ impl RakitApp {
                         fill_rect.set_width(bar_w * progress);
                         ui.painter().rect_filled(fill_rect, Rounding::same(3.0), green);
 
-                        ui.add_space(12.0);
+                        ui.add_space(10.0);
                         ui.label(
                             RichText::new(t(
                                 self.lang,
