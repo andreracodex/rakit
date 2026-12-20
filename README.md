@@ -10,12 +10,26 @@
 </p>
 
 <p align="center">
+  <a href="#download">Download</a> •
   <a href="#bahasa-indonesia">Bahasa Indonesia</a> •
   <a href="#english">English</a> •
   <a href="docs/USAGE.md">Panduan Lengkap / Usage Guide</a> •
   <a href="#tangkapan-layar--screenshots">Screenshots</a> •
   <a href="#arsitektur--architecture">Architecture</a>
 </p>
+
+---
+
+## Download
+
+Unduh binary siap pakai (tanpa perlu install Rust) dari [GitHub Releases](https://github.com/andreracodex/droidkit/releases):
+
+| Platform | File | Link Download |
+| --- | --- | --- |
+| **Windows (x64)** | `rakit.exe` (`.zip`) | [Download rakit-windows-x86_64.zip](https://github.com/andreracodex/droidkit/releases/latest/download/rakit-windows-x86_64.zip) |
+| **macOS (Apple Silicon)** | `rakit` (`.tar.gz`) | [Download rakit-macos-arm64.tar.gz](https://github.com/andreracodex/droidkit/releases/latest/download/rakit-macos-arm64.tar.gz) |
+| **macOS (Intel)** | `rakit` (`.tar.gz`) | [Download rakit-macos-x86_64.tar.gz](https://github.com/andreracodex/droidkit/releases/latest/download/rakit-macos-x86_64.tar.gz) |
+| **Linux (x64)** | `rakit` (`.tar.gz`) | [Download rakit-linux-x86_64.tar.gz](https://github.com/andreracodex/droidkit/releases/latest/download/rakit-linux-x86_64.tar.gz) |
 
 ---
 
