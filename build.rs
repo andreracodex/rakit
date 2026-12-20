@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
-    println!("cargo:rerun-if-changed=screen/favicon.ico");
+    println!("cargo:rerun-if-changed=screen/rakit.ico");
     println!("cargo:rerun-if-changed=screen/android-chrome-192x192.png");
     println!("cargo:rerun-if-changed=screen/rakit-splash.png");
 
@@ -13,7 +13,7 @@ fn main() {
     }
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let ico_path = manifest_dir.join("screen").join("favicon.ico");
+    let ico_path = manifest_dir.join("screen").join("rakit.ico");
     let Ok(ico_bytes) = fs::read(&ico_path) else {
         return;
     };
