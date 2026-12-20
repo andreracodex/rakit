@@ -1,10 +1,73 @@
 use crate::error::RakitError;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceFormFactor {
+    Mobile,
+    Tablet,
+    Tv,
+    Watch,
+    Emulator,
+}
+
+impl DeviceFormFactor {
+    pub fn label(&self) -> &'static str {
+        match self {
+            DeviceFormFactor::Mobile => "Mobile",
+            DeviceFormFactor::Tablet => "Tablet",
+            DeviceFormFactor::Tv => "Android TV",
+            DeviceFormFactor::Watch => "Wear OS",
+            DeviceFormFactor::Emulator => "Emulator",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Device {
     pub serial: String,
     pub state: String,
     pub model: Option<String>,
+}
+
+impl Device {
+    pub fn form_factor(&self) -> DeviceFormFactor {
+        let s_lower = self.serial.to_ascii_lowercase();
+        let m_lower = self
+            .model
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        if s_lower.starts_with("emulator-")
+            || m_lower.contains("sdk")
+            || m_lower.contains("emulator")
+            || m_lower.contains("vbox")
+            || m_lower.contains("genymotion")
+        {
+            return DeviceFormFactor::Emulator;
+        }
+        if m_lower.contains("watch") || m_lower.contains("wear") {
+            return DeviceFormFactor::Watch;
+        }
+        if m_lower.contains("bravia")
+            || m_lower.contains("shield")
+            || m_lower.contains("chromecast")
+            || m_lower.contains("mibox")
+            || m_lower.contains(" tv")
+            || m_lower.starts_with("tv")
+            || m_lower.contains("adt-")
+        {
+            return DeviceFormFactor::Tv;
+        }
+        if m_lower.contains("pad")
+            || m_lower.contains("tab")
+            || m_lower.contains("tablet")
+            || m_lower.contains("sm-t")
+            || m_lower.contains("sm-x")
+        {
+            return DeviceFormFactor::Tablet;
+        }
+        DeviceFormFactor::Mobile
+    }
 }
 
 /// Mem-parsing keluaran `adb devices -l` menjadi daftar perangkat.
@@ -157,5 +220,43 @@ R58M123456A            unauthorized usb:1-2 transport_id:2
         let empty = parse_devices_output("List of devices attached\n\n");
         let err = select_device(&empty, None, "devices").unwrap_err();
         assert!(matches!(err, RakitError::NoDevices));
+    }
+
+    #[test]
+    fn detects_device_form_factors() {
+        let emu = Device {
+            serial: "emulator-5554".into(),
+            state: "device".into(),
+            model: Some("sdk gphone64 x86 64".into()),
+        };
+        assert_eq!(emu.form_factor(), super::DeviceFormFactor::Emulator);
+
+        let tab = Device {
+            serial: "ABC123".into(),
+            state: "device".into(),
+            model: Some("Xiaomi Pad 6".into()),
+        };
+        assert_eq!(tab.form_factor(), super::DeviceFormFactor::Tablet);
+
+        let tv = Device {
+            serial: "192.168.1.20:5555".into(),
+            state: "device".into(),
+            model: Some("BRAVIA 4K".into()),
+        };
+        assert_eq!(tv.form_factor(), super::DeviceFormFactor::Tv);
+
+        let watch = Device {
+            serial: "W123".into(),
+            state: "device".into(),
+            model: Some("Pixel Watch 2".into()),
+        };
+        assert_eq!(watch.form_factor(), super::DeviceFormFactor::Watch);
+
+        let phone = Device {
+            serial: "192.168.18.6:35865".into(),
+            state: "device".into(),
+            model: Some("2404APC5FG".into()),
+        };
+        assert_eq!(phone.form_factor(), super::DeviceFormFactor::Mobile);
     }
 }

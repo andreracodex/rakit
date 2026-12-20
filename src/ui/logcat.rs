@@ -23,6 +23,53 @@ use super::{
 use super::CREATE_NO_WINDOW;
 
 impl RakitApp {
+    fn launch_selected_app(&mut self) {
+        let app_id = self.app_id.trim().to_string();
+        if app_id.is_empty() {
+            self.log_error = Some(
+                t(
+                    self.lang,
+                    "Pilih atau masukkan App ID terlebih dahulu.",
+                    "Select or enter an App ID first.",
+                )
+                .to_string(),
+            );
+            return;
+        }
+        let dev = match select_device(&self.devices, self.selected_serial.as_deref(), &format!("launch {}", app_id)) {
+            Ok(d) => d.clone(),
+            Err(e) => {
+                self.log_error = Some(e.to_string());
+                return;
+            }
+        };
+        let adb_path = match adb::find_adb(self.custom_adb_path.as_deref()) {
+            Ok(p) => p,
+            Err(e) => {
+                self.log_error = Some(e.to_string());
+                return;
+            }
+        };
+        self.log_error = None;
+        self.log_status = Some(format!("Membuka '{}' di {}...", app_id, dev.serial));
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        thread::spawn(move || {
+            match adb::launch_app(&adb_path, &dev.serial, &app_id) {
+                Ok(()) => {
+                    let _ = tx.send(BgMsg::LogStatus(
+                        None,
+                        format!("Aplikasi '{}' dibuka di {}.", app_id, dev.serial),
+                    ));
+                }
+                Err(e) => {
+                    let _ = tx.send(BgMsg::LogStopped(Some(e.to_string())));
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
     pub(super) fn start_logs(&mut self) {
         self.stop_logs();
         let all_processes = self.log_all_processes;
@@ -299,7 +346,7 @@ impl RakitApp {
                     .map(|t| t > Instant::now())
                     .unwrap_or(false);
                 let copy_lbl = if copied {
-                    t(self.lang, "Tersalin ✓", "Copied ✓")
+                    t(self.lang, "Tersalin", "Copied")
                 } else {
                     t(self.lang, "Salin", "Copy")
                 };
@@ -341,8 +388,88 @@ impl RakitApp {
                     TextEdit::singleline(&mut self.app_id)
                         .hint_text("com.example.app")
                         .font(FontId::monospace(12.5))
-                        .desired_width(210.0),
+                        .desired_width(200.0),
                 );
+                let mut picked_app: Option<String> = None;
+                let mut need_refresh_apps = false;
+                egui::ComboBox::from_id_salt("logcat_app_picker")
+                    .selected_text(RichText::new(t(self.lang, "Pilih App", "Pick App")).size(12.0))
+                    .width(210.0)
+                    .show_ui(ui, |ui| {
+                        if self.apps.is_empty() {
+                            let msg = if self.apps_loading {
+                                t(self.lang, "Memuat daftar aplikasi...", "Loading apps...")
+                            } else {
+                                t(self.lang, "Muat daftar aplikasi", "Load installed apps")
+                            };
+                            if ui.selectable_label(false, msg).clicked() && !self.apps_loading {
+                                need_refresh_apps = true;
+                            }
+                        } else {
+                            ui.add(
+                                TextEdit::singleline(&mut self.log_app_filter)
+                                    .hint_text(t(
+                                        self.lang,
+                                        "Ketik untuk filter...",
+                                        "Type to filter...",
+                                    ))
+                                    .font(FontId::monospace(11.5))
+                                    .desired_width(195.0),
+                            );
+                            ui.separator();
+                            let filter = self.log_app_filter.trim().to_ascii_lowercase();
+                            let mut any = false;
+                            for pkg in &self.apps {
+                                if !filter.is_empty() && !pkg.to_ascii_lowercase().contains(&filter) {
+                                    continue;
+                                }
+                                any = true;
+                                let active = self.app_id == *pkg;
+                                if ui
+                                    .selectable_label(active, RichText::new(pkg).monospace().size(11.5))
+                                    .clicked()
+                                {
+                                    picked_app = Some(pkg.clone());
+                                }
+                            }
+                            if !any {
+                                ui.label(
+                                    RichText::new(t(
+                                        self.lang,
+                                        "Tidak ada yang cocok.",
+                                        "No matching apps.",
+                                    ))
+                                    .size(11.5)
+                                    .color(TEXT_MUTED),
+                                );
+                            }
+                            ui.separator();
+                            if ui
+                                .selectable_label(
+                                    false,
+                                    RichText::new(t(self.lang, "Muat ulang daftar", "Refresh list"))
+                                        .size(11.5)
+                                        .color(TEXT_MUTED),
+                                )
+                                .clicked()
+                            {
+                                need_refresh_apps = true;
+                            }
+                        }
+                    });
+                if need_refresh_apps {
+                    self.refresh_apps();
+                }
+                if let Some(pkg) = picked_app {
+                    self.app_id = pkg;
+                }
+            }
+            if !self.log_all_processes
+                && ui
+                    .button(t(self.lang, "Buka App", "Launch App"))
+                    .clicked()
+            {
+                self.launch_selected_app();
             }
             if self.log_running {
                 if ui.button(t(self.lang, "Hentikan", "Stop")).clicked() {

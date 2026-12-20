@@ -1490,25 +1490,243 @@ pub fn parse_mdns_services(output: &str) -> Vec<DiscoveredWirelessDevice> {
     found
 }
 
-fn detect_local_ipv4_prefix() -> Option<[u8; 3]> {
+fn detect_local_ipv4() -> Option<std::net::Ipv4Addr> {
     let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     sock.connect("1.1.1.1:80").ok()?;
     match sock.local_addr().ok()?.ip() {
-        std::net::IpAddr::V4(v4) => {
-            let o = v4.octets();
-            Some([o[0], o[1], o[2]])
-        }
+        std::net::IpAddr::V4(v4) => Some(v4),
         _ => None,
     }
 }
 
-pub fn scan_wireless_devices(adb: &Path) -> Result<Vec<DiscoveredWirelessDevice>, RakitError> {
+fn encode_dns_name(name: &str, out: &mut Vec<u8>) {
+    for label in name.split('.').filter(|s| !s.is_empty()) {
+        out.push(label.len() as u8);
+        out.extend_from_slice(label.as_bytes());
+    }
+    out.push(0);
+}
+
+fn build_mdns_query_packet() -> Vec<u8> {
+    let mut pkt = Vec::with_capacity(96);
+    // Header: ID=0, Flags=0, QDCOUNT=2, ANCOUNT=0, NSCOUNT=0, ARCOUNT=0
+    pkt.extend_from_slice(&[0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0]);
+    for svc in ["_adb-tls-connect._tcp.local", "_adb-tls-pairing._tcp.local"] {
+        encode_dns_name(svc, &mut pkt);
+        pkt.extend_from_slice(&[0, 12, 0x80, 0x01]); // QTYPE=PTR(12), QCLASS=IN + QU bit (unicast reply)
+    }
+    pkt
+}
+
+fn read_dns_name(pkt: &[u8], mut offset: usize) -> Option<(String, usize)> {
+    let mut labels = Vec::new();
+    let mut jumped = false;
+    let mut end_offset = 0usize;
+    let mut hops = 0usize;
+
+    loop {
+        if offset >= pkt.len() || hops > 16 {
+            return None;
+        }
+        let len = pkt[offset];
+        if len == 0 {
+            if !jumped {
+                end_offset = offset + 1;
+            }
+            break;
+        }
+        if (len & 0xC0) == 0xC0 {
+            if offset + 1 >= pkt.len() {
+                return None;
+            }
+            if !jumped {
+                end_offset = offset + 2;
+            }
+            let ptr = (((len & 0x3F) as usize) << 8) | (pkt[offset + 1] as usize);
+            offset = ptr;
+            jumped = true;
+            hops += 1;
+            continue;
+        }
+        let l = len as usize;
+        offset += 1;
+        if offset + l > pkt.len() {
+            return None;
+        }
+        labels.push(String::from_utf8_lossy(&pkt[offset..offset + l]).to_string());
+        offset += l;
+    }
+
+    Some((labels.join("."), end_offset))
+}
+
+pub fn parse_mdns_response_packet_with_fallback(
+    pkt: &[u8],
+    fallback_ip: Option<std::net::Ipv4Addr>,
+) -> Vec<DiscoveredWirelessDevice> {
+    if pkt.len() < 12 {
+        return Vec::new();
+    }
+    let qdcount = u16::from_be_bytes([pkt[4], pkt[5]]) as usize;
+    let ancount = u16::from_be_bytes([pkt[6], pkt[7]]) as usize;
+    let nscount = u16::from_be_bytes([pkt[8], pkt[9]]) as usize;
+    let arcount = u16::from_be_bytes([pkt[10], pkt[11]]) as usize;
+
+    let mut pos = 12usize;
+    for _ in 0..qdcount {
+        let Some((_, next)) = read_dns_name(pkt, pos) else {
+            return Vec::new();
+        };
+        pos = next + 4;
+        if pos > pkt.len() {
+            return Vec::new();
+        }
+    }
+
+    let mut a_records: Vec<(String, std::net::Ipv4Addr)> = Vec::new();
+    let mut srv_records: Vec<(String, u16, String)> = Vec::new();
+
+    for _ in 0..(ancount + nscount + arcount) {
+        let Some((name, next)) = read_dns_name(pkt, pos) else {
+            break;
+        };
+        if next + 10 > pkt.len() {
+            break;
+        }
+        let rtype = u16::from_be_bytes([pkt[next], pkt[next + 1]]);
+        let rdlength = u16::from_be_bytes([pkt[next + 8], pkt[next + 9]]) as usize;
+        let rdata_start = next + 10;
+        let rdata_end = rdata_start + rdlength;
+        if rdata_end > pkt.len() {
+            break;
+        }
+
+        if rtype == 1 && rdlength == 4 {
+            let ip = std::net::Ipv4Addr::new(
+                pkt[rdata_start],
+                pkt[rdata_start + 1],
+                pkt[rdata_start + 2],
+                pkt[rdata_start + 3],
+            );
+            a_records.push((name.to_ascii_lowercase(), ip));
+        } else if rtype == 33 && rdlength >= 7 {
+            let port = u16::from_be_bytes([pkt[rdata_start + 4], pkt[rdata_start + 5]]);
+            if let Some((target, _)) = read_dns_name(pkt, rdata_start + 6) {
+                srv_records.push((name, port, target.to_ascii_lowercase()));
+            }
+        }
+        pos = rdata_end;
+    }
+
+    let mut out = Vec::new();
+    for (svc_name, port, target) in srv_records {
+        let kind = if svc_name.contains("_adb-tls-pairing") {
+            MdnsServiceKind::Pairing
+        } else if svc_name.contains("_adb-tls-connect") || svc_name.contains("_adb._tcp") {
+            MdnsServiceKind::Connect
+        } else {
+            continue;
+        };
+
+        let ip_opt = a_records
+            .iter()
+            .find(|(host, _)| host == &target)
+            .map(|(_, ip)| *ip)
+            .or(fallback_ip);
+        if let Some(ip) = ip_opt {
+            let short_name = svc_name.split('.').next().unwrap_or(&svc_name).to_string();
+            let addr = format!("{}:{}", ip, port);
+            if !out.iter().any(|d: &DiscoveredWirelessDevice| d.addr == addr) {
+                out.push(DiscoveredWirelessDevice {
+                    name: short_name,
+                    addr,
+                    kind,
+                });
+            }
+        }
+    }
+    out
+}
+
+fn query_mdns_direct(local_ip: Option<std::net::Ipv4Addr>) -> Vec<DiscoveredWirelessDevice> {
+    use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+    use std::time::{Duration, Instant};
+
+    let bind_addr = match local_ip {
+        Some(ip) => SocketAddr::from((ip, 0)),
+        None => SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
+    };
+    let Ok(sock) = UdpSocket::bind(bind_addr) else {
+        return Vec::new();
+    };
+    let _ = sock.set_read_timeout(Some(Duration::from_millis(250)));
+    let _ = sock.set_multicast_ttl_v4(255);
+    let mdns_addr = SocketAddr::from((Ipv4Addr::new(224, 0, 0, 251), 5353));
+    let query = build_mdns_query_packet();
+    let _ = sock.send_to(&query, mdns_addr);
+    std::thread::sleep(Duration::from_millis(40));
+    let _ = sock.send_to(&query, mdns_addr);
+
+    let mut results = Vec::new();
+    let mut buf = [0u8; 4096];
+    let deadline = Instant::now() + Duration::from_millis(1100);
+    while Instant::now() < deadline {
+        match sock.recv_from(&mut buf) {
+            Ok((n, src)) => {
+                let fallback_ip = match src.ip() {
+                    std::net::IpAddr::V4(v4) => Some(v4),
+                    _ => None,
+                };
+                let parsed = parse_mdns_response_packet_with_fallback(&buf[..n], fallback_ip);
+                for item in parsed {
+                    if !results.iter().any(|r: &DiscoveredWirelessDevice| r.addr == item.addr) {
+                        results.push(item);
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    results
+}
+
+pub fn scan_wireless_devices(
+    adb: &Path,
+    known_addrs: &[String],
+) -> Result<Vec<DiscoveredWirelessDevice>, RakitError> {
     let mut results = match run_capture(adb, &["mdns", "services"], "memindai mDNS ADB") {
         Ok(out) => parse_mdns_services(&out),
         Err(_) => Vec::new(),
     };
 
-    if let Some([a, b, c]) = detect_local_ipv4_prefix() {
+    let local_ip = detect_local_ipv4();
+    for item in query_mdns_direct(local_ip) {
+        if !results.iter().any(|r| r.addr == item.addr) {
+            results.push(item);
+        }
+    }
+
+    // Cek juga alamat yang pernah tersambung (berguna jika router memblokir multicast mDNS)
+    for addr_str in known_addrs {
+        let trimmed = addr_str.trim();
+        if trimmed.is_empty() || results.iter().any(|r| r.addr == trimmed) {
+            continue;
+        }
+        if let Ok(sock_addr) = trimmed.parse::<std::net::SocketAddr>() {
+            if std::net::TcpStream::connect_timeout(&sock_addr, std::time::Duration::from_millis(220))
+                .is_ok()
+            {
+                results.push(DiscoveredWirelessDevice {
+                    name: "saved".to_string(),
+                    addr: trimmed.to_string(),
+                    kind: MdnsServiceKind::Connect,
+                });
+            }
+        }
+    }
+
+    if let Some(v4) = local_ip {
+        let [a, b, c, _] = v4.octets();
         use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
         use std::sync::{Arc, Mutex};
         use std::time::Duration;
@@ -1788,6 +2006,32 @@ adb-R58M123-xyz\t_adb-tls-pairing._tcp.\t192.168.18.6:37123
                     kind: super::MdnsServiceKind::Pairing,
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn parses_raw_mdns_response_packet() {
+        let mut pkt = vec![0, 0, 0x84, 0, 0, 0, 0, 2, 0, 0, 0, 0];
+        // RR 1: SRV for adb-phone._adb-tls-connect._tcp.local -> port 35865, target phone.local
+        super::encode_dns_name("adb-phone._adb-tls-connect._tcp.local", &mut pkt);
+        pkt.extend_from_slice(&[0, 33, 0, 1, 0, 0, 0, 120]); // SRV, IN, TTL 120
+        let mut rdata = vec![0, 0, 0, 0, (35865 >> 8) as u8, (35865 & 0xFF) as u8];
+        super::encode_dns_name("phone.local", &mut rdata);
+        pkt.extend_from_slice(&[(rdata.len() >> 8) as u8, (rdata.len() & 0xFF) as u8]);
+        pkt.extend_from_slice(&rdata);
+
+        // RR 2: A record for phone.local -> 192.168.18.6
+        super::encode_dns_name("phone.local", &mut pkt);
+        pkt.extend_from_slice(&[0, 1, 0, 1, 0, 0, 0, 120, 0, 4, 192, 168, 18, 6]);
+
+        let list = super::parse_mdns_response_packet_with_fallback(&pkt, None);
+        assert_eq!(
+            list,
+            vec![super::DiscoveredWirelessDevice {
+                name: "adb-phone".to_string(),
+                addr: "192.168.18.6:35865".to_string(),
+                kind: super::MdnsServiceKind::Connect,
+            }]
         );
     }
 }

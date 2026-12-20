@@ -3,6 +3,7 @@ use std::thread;
 use eframe::egui::{self, Align, Frame, Layout, Margin, RichText, Rounding, Stroke};
 
 use crate::adb;
+use crate::reverse;
 
 use super::{
     banner, t, BgMsg, DoctorState, RakitApp, BG_CARD, BG_PANEL, BORDER, GREEN, RED, RED_BG,
@@ -17,6 +18,9 @@ impl RakitApp {
         thread::spawn(move || {
             let mut st = DoctorState {
                 scrcpy_path: adb::find_scrcpy(),
+                jadx_gui_path: reverse::find_jadx_gui(),
+                jadx_cli_path: reverse::find_jadx_cli(),
+                apktool_path: reverse::find_apktool(),
                 ..Default::default()
             };
             match adb::find_adb(custom_adb.as_deref()) {
@@ -62,6 +66,9 @@ impl RakitApp {
         thread::spawn(move || {
             let mut st = DoctorState {
                 scrcpy_path: adb::find_scrcpy(),
+                jadx_gui_path: reverse::find_jadx_gui(),
+                jadx_cli_path: reverse::find_jadx_cli(),
+                apktool_path: reverse::find_apktool(),
                 ..Default::default()
             };
             match adb::find_adb(custom_adb.as_deref()) {

@@ -181,7 +181,7 @@ impl RakitApp {
         }
 
         ui.horizontal_wrapped(|ui| {
-            if ui.button(t(self.lang, "⬆ Naik", "⬆ Up")).clicked() {
+            if ui.button(t(self.lang, "< Naik", "< Up")).clicked() {
                 let parent = parent_remote_dir(&self.files_path);
                 self.files_path = parent;
                 self.refresh_files();
@@ -252,7 +252,7 @@ impl RakitApp {
                                 }
                                 let full_path = join_remote_path(&self.files_path, &entry.name);
                                 ui.horizontal(|ui| {
-                                    let icon = if entry.is_dir { "📁" } else { "📄" };
+                                    let icon = if entry.is_dir { "[DIR]" } else { "[FILE]" };
                                     let col = if entry.is_dir { BLUE } else { TEXT_PRI };
                                     let lbl = RichText::new(format!("{} {}", icon, entry.name))
                                         .monospace()

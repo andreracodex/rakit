@@ -24,8 +24,9 @@ use crate::adb::{
     PortForwardRule, RemoteFileEntry,
 };
 use crate::config::{Lang, RakitConfig};
-use crate::device::Device;
+use crate::device::{Device, DeviceFormFactor};
 use crate::pattern::RegexMatcher;
+use crate::reverse::ApkZipSummary;
 
 pub(super) fn t(lang: Lang, id: &'static str, en: &'static str) -> &'static str {
     match lang {
@@ -93,6 +94,9 @@ pub(super) enum BgMsg {
     ScreenRecordDone(Result<String, String>),
     InstallDone(Result<String, String>),
     LocalApkInfoDone(Result<LocalApkInfo, String>),
+    ApkContentsDone(Result<ApkZipSummary, String>),
+    ReverseActionDone(Result<String, String>),
+    PulledForReverse(Result<PathBuf, String>),
     AppsDone(Result<Vec<String>, String>),
     AppActionDone(Result<String, String>, bool),
     PackageInfoDone(Result<PackageInfo, String>),
@@ -113,6 +117,9 @@ pub(super) struct DoctorState {
     pub(super) adb_version_lines: Vec<String>,
     pub(super) server_ok: bool,
     pub(super) scrcpy_path: Option<PathBuf>,
+    pub(super) jadx_gui_path: Option<PathBuf>,
+    pub(super) jadx_cli_path: Option<PathBuf>,
+    pub(super) apktool_path: Option<PathBuf>,
     pub(super) error: Option<String>,
 }
 
@@ -214,6 +221,16 @@ pub(super) struct RakitApp {
     pub(super) split_apks: Vec<PathBuf>,
     pub(super) local_apk_info: Option<Result<LocalApkInfo, String>>,
     pub(super) local_apk_inspecting: bool,
+    pub(super) apk_contents: Option<Result<ApkZipSummary, String>>,
+    pub(super) apk_contents_loading: bool,
+    pub(super) apk_contents_filter: String,
+    pub(super) reverse_busy: bool,
+    pub(super) reverse_result: Option<Result<String, String>>,
+    pub(super) reverse_selected_app: String,
+    pub(super) reverse_app_filter: String,
+    pub(super) jadx_gui_path: Option<PathBuf>,
+    pub(super) jadx_cli_path: Option<PathBuf>,
+    pub(super) apktool_path: Option<PathBuf>,
     pub(super) installing: bool,
     pub(super) install_result: Option<Result<String, String>>,
 
@@ -228,6 +245,7 @@ pub(super) struct RakitApp {
     pub(super) pkg_info_loading: bool,
 
     pub(super) app_id: String,
+    pub(super) log_app_filter: String,
     pub(super) log_lines: VecDeque<LogEntry>,
     pub(super) log_running: bool,
     pub(super) log_pid: Option<u32>,
@@ -333,6 +351,16 @@ impl RakitApp {
             split_apks: Vec::new(),
             local_apk_info: None,
             local_apk_inspecting: false,
+            apk_contents: None,
+            apk_contents_loading: false,
+            apk_contents_filter: String::new(),
+            reverse_busy: false,
+            reverse_result: None,
+            reverse_selected_app: String::new(),
+            reverse_app_filter: String::new(),
+            jadx_gui_path: None,
+            jadx_cli_path: None,
+            apktool_path: None,
             installing: false,
             install_result: None,
             apps: Vec::new(),
@@ -345,6 +373,7 @@ impl RakitApp {
             selected_pkg_info: None,
             pkg_info_loading: false,
             app_id: cfg.app_id,
+            log_app_filter: String::new(),
             log_lines: VecDeque::with_capacity(MAX_LOG_LINES),
             log_running: false,
             log_pid: None,
@@ -451,11 +480,17 @@ impl RakitApp {
             match msg {
                 BgMsg::DoctorDone(st) => {
                     self.scrcpy_path = st.scrcpy_path.clone();
+                    self.jadx_gui_path = st.jadx_gui_path.clone();
+                    self.jadx_cli_path = st.jadx_cli_path.clone();
+                    self.apktool_path = st.apktool_path.clone();
                     self.doctor = st;
                 }
                 BgMsg::ServerRestarted(st) => {
                     self.restarting_server = false;
                     self.scrcpy_path = st.scrcpy_path.clone();
+                    self.jadx_gui_path = st.jadx_gui_path.clone();
+                    self.jadx_cli_path = st.jadx_cli_path.clone();
+                    self.apktool_path = st.apktool_path.clone();
                     self.doctor = st;
                     self.refresh_devices();
                 }
@@ -510,6 +545,30 @@ impl RakitApp {
                 BgMsg::LocalApkInfoDone(res) => {
                     self.local_apk_inspecting = false;
                     self.local_apk_info = Some(res);
+                }
+                BgMsg::ApkContentsDone(res) => {
+                    self.apk_contents_loading = false;
+                    self.apk_contents = Some(res);
+                }
+                BgMsg::ReverseActionDone(res) => {
+                    self.reverse_busy = false;
+                    self.reverse_result = Some(res);
+                }
+                BgMsg::PulledForReverse(res) => {
+                    self.reverse_busy = false;
+                    match res {
+                        Ok(path) => {
+                            let s = path.display().to_string();
+                            self.apk_path = s.clone();
+                            self.local_apk_info = None;
+                            self.reverse_result = Some(Ok(format!(
+                                "APK diambil ke {} — siap di-reverse.",
+                                s
+                            )));
+                            self.start_inspect_apk_contents();
+                        }
+                        Err(e) => self.reverse_result = Some(Err(e)),
+                    }
                 }
                 BgMsg::AppsDone(res) => {
                     self.apps_loading = false;
@@ -827,14 +886,24 @@ impl RakitApp {
                     if ui.selectable_label(false, RichText::new(label).size(12.5)).clicked() {
                         match id {
                             0 => self.tab = Tab::Devices,
-                            1 => self.tab = Tab::Install,
+                            1 => {
+                                self.tab = Tab::Install;
+                                if self.apps.is_empty() && !self.apps_loading {
+                                    self.refresh_apps();
+                                }
+                            }
                             2 => {
                                 self.tab = Tab::Apps;
                                 if self.apps.is_empty() && !self.apps_loading {
                                     self.refresh_apps();
                                 }
                             }
-                            3 => self.tab = Tab::Logcat,
+                            3 => {
+                                self.tab = Tab::Logcat;
+                                if self.apps.is_empty() && !self.apps_loading {
+                                    self.refresh_apps();
+                                }
+                            }
                             4 => {
                                 self.tab = Tab::Files;
                                 if self.files_entries.is_empty() && !self.files_loading {
@@ -928,7 +997,10 @@ impl eframe::App for RakitApp {
         });
         if let Some(target) = tab_shortcut {
             self.tab = target;
-            if target == Tab::Apps && self.apps.is_empty() && !self.apps_loading {
+            if (target == Tab::Apps || target == Tab::Logcat || target == Tab::Install)
+                && self.apps.is_empty()
+                && !self.apps_loading
+            {
                 self.refresh_apps();
             } else if target == Tab::Files && self.files_entries.is_empty() && !self.files_loading {
                 self.refresh_files();
@@ -1025,7 +1097,7 @@ impl eframe::App for RakitApp {
                             (None, _) => (RED, t(self.lang, "adb tidak ada", "adb missing").to_string()),
                         };
                         ui.label(RichText::new(adb_text).monospace().size(12.0).color(TEXT_MUTED));
-                        ui.label(RichText::new("●").size(9.0).color(dot_color));
+                        draw_status_dot(ui, dot_color);
                         ui.add_space(10.0);
                         let lang_lbl = match self.lang {
                             Lang::Id => "ID",
@@ -1071,7 +1143,7 @@ impl eframe::App for RakitApp {
                             .map(|t| t > Instant::now())
                             .unwrap_or(false);
                         let copy_lbl = if copied {
-                            t(self.lang, "Tersalin ✓", "Copied ✓")
+                            t(self.lang, "Tersalin", "Copied")
                         } else {
                             t(self.lang, "Salin", "Copy")
                         };
@@ -1142,7 +1214,10 @@ impl eframe::App for RakitApp {
                         .interact(egui::Sense::click());
                     if resp.clicked() {
                         self.tab = tab;
-                        if tab == Tab::Apps && self.apps.is_empty() && !self.apps_loading {
+                        if (tab == Tab::Apps || tab == Tab::Logcat || tab == Tab::Install)
+                            && self.apps.is_empty()
+                            && !self.apps_loading
+                        {
                             self.refresh_apps();
                         } else if tab == Tab::Files && self.files_entries.is_empty() && !self.files_loading {
                             self.refresh_files();
@@ -1202,6 +1277,95 @@ impl eframe::App for RakitApp {
         self.stop_logs();
         self.save_config();
     }
+}
+
+pub(super) fn draw_status_dot(ui: &mut egui::Ui, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(10.0, 14.0), egui::Sense::hover());
+    ui.painter().circle_filled(rect.center(), 3.8, color);
+}
+
+pub(super) fn draw_device_icon(ui: &mut egui::Ui, kind: DeviceFormFactor, color: Color32) {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(18.0, 18.0), egui::Sense::hover());
+    let p = ui.painter();
+    let stroke = Stroke::new(1.3_f32, color);
+    let c = rect.center();
+
+    match kind {
+        DeviceFormFactor::Mobile => {
+            let body = egui::Rect::from_center_size(c, Vec2::new(9.0, 14.5));
+            p.rect_stroke(body, Rounding::same(2.0), stroke);
+            p.line_segment(
+                [
+                    egui::pos2(c.x - 1.5, body.bottom() - 2.2),
+                    egui::pos2(c.x + 1.5, body.bottom() - 2.2),
+                ],
+                stroke,
+            );
+        }
+        DeviceFormFactor::Tablet => {
+            let body = egui::Rect::from_center_size(c, Vec2::new(13.0, 15.0));
+            p.rect_stroke(body, Rounding::same(2.0), stroke);
+            p.circle_filled(egui::pos2(c.x, body.bottom() - 2.2), 1.0, color);
+        }
+        DeviceFormFactor::Tv => {
+            let screen = egui::Rect::from_center_size(
+                egui::pos2(c.x, c.y - 1.0),
+                Vec2::new(15.5, 10.5),
+            );
+            p.rect_stroke(screen, Rounding::same(1.5), stroke);
+            p.line_segment(
+                [
+                    egui::pos2(c.x - 4.0, screen.bottom() + 2.5),
+                    egui::pos2(c.x + 4.0, screen.bottom() + 2.5),
+                ],
+                stroke,
+            );
+            p.line_segment(
+                [
+                    egui::pos2(c.x, screen.bottom()),
+                    egui::pos2(c.x, screen.bottom() + 2.5),
+                ],
+                stroke,
+            );
+        }
+        DeviceFormFactor::Watch => {
+            let band_top = egui::Rect::from_center_size(
+                egui::pos2(c.x, c.y - 5.5),
+                Vec2::new(5.5, 3.0),
+            );
+            let band_bot = egui::Rect::from_center_size(
+                egui::pos2(c.x, c.y + 5.5),
+                Vec2::new(5.5, 3.0),
+            );
+            let face = egui::Rect::from_center_size(c, Vec2::new(9.5, 9.5));
+            p.rect_stroke(band_top, Rounding::same(0.5), stroke);
+            p.rect_stroke(band_bot, Rounding::same(0.5), stroke);
+            p.rect_stroke(face, Rounding::same(2.5), stroke);
+        }
+        DeviceFormFactor::Emulator => {
+            let screen = egui::Rect::from_center_size(
+                egui::pos2(c.x, c.y - 1.5),
+                Vec2::new(14.0, 10.0),
+            );
+            p.rect_stroke(screen, Rounding::same(1.5), stroke);
+            p.line_segment(
+                [
+                    egui::pos2(c.x - 3.5, screen.bottom() + 2.8),
+                    egui::pos2(c.x + 3.5, screen.bottom() + 2.8),
+                ],
+                stroke,
+            );
+            p.line_segment(
+                [
+                    egui::pos2(c.x, screen.bottom()),
+                    egui::pos2(c.x, screen.bottom() + 2.8),
+                ],
+                stroke,
+            );
+        }
+    }
+
+    resp.on_hover_text(kind.label());
 }
 
 pub(super) fn level_toggle(ui: &mut egui::Ui, label: &str, active: &mut bool, color: Color32) {

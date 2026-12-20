@@ -7,8 +7,8 @@ use crate::adb;
 use crate::device::select_device;
 
 use super::{
-    banner, t, AppAction, BgMsg, RakitApp, Tab, AMBER, AMBER_BG, AMBER_BORDER, BG_CARD, BG_PANEL,
-    BORDER, GREEN, RED, RED_BG, RED_BORDER, TEXT_MUTED, TEXT_PRI,
+    banner, draw_status_dot, t, AppAction, BgMsg, RakitApp, Tab, AMBER, AMBER_BG, AMBER_BORDER,
+    BG_CARD, BG_PANEL, BORDER, GREEN, RED, RED_BG, RED_BORDER, TEXT_MUTED, TEXT_PRI,
 };
 
 impl RakitApp {
@@ -383,7 +383,7 @@ impl RakitApp {
                                                 } else {
                                                     (AMBER, "denied")
                                                 };
-                                                ui.label(RichText::new("●").size(8.5).color(dot_col));
+                                                draw_status_dot(ui, dot_col);
                                                 ui.label(
                                                     RichText::new(&perm.name)
                                                         .monospace()

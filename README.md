@@ -12,6 +12,7 @@
 <p align="center">
   <a href="#bahasa-indonesia">Bahasa Indonesia</a> •
   <a href="#english">English</a> •
+  <a href="docs/USAGE.md">Panduan Lengkap / Usage Guide</a> •
   <a href="#tangkapan-layar--screenshots">Screenshots</a> •
   <a href="#arsitektur--architecture">Architecture</a>
 </p>
@@ -42,17 +43,20 @@
 ### Fitur Utama
 
 - **Perangkat, Info Detail, Screen Record & Wireless ADB**
-  - Deteksi perangkat otomatis setiap 3 detik dengan pemilih `--serial`.
+  - Deteksi perangkat otomatis setiap 3 detik dengan ikon tipe perangkat (**Mobile**, **Tablet**, **Android TV**, **Wear OS**, **Emulator**) dan pemilih `--serial` (klik ulang **Dipakai / Active** untuk kembali ke Auto).
   - Aksi cepat per perangkat: **Pakai**, **Mirror (`scrcpy`)**, **Logcat**, **Tangkapan Layar** (PNG via `screencap`), dan **Rekam** (MP4 via `screenrecord`).
-  - Panel **Info Detail Perangkat** (Model, Android/API level, ABI, resolusi & densitas layar, IP Wi-Fi, level baterai) dilengkapi tombol **Buat Bugreport** (`.zip`).
-  - Panel **Wireless ADB (Wi-Fi)** untuk **Sambungkan**, **Putuskan Semua**, **Pasangkan** (`IP:Port` + kode 6 digit), serta **riwayat 5 alamat terakhir**.
-- **Pasang APK**
+  - Panel **Info Detail Perangkat** yang dapat disembunyikan/ditampilkan (Model, Android/API level, ABI, resolusi & densitas layar, IP Wi-Fi, level baterai) dilengkapi tombol **Buat Bugreport** (`.zip`).
+  - Panel **Wireless ADB (Wi-Fi)** dengan tombol **Pindai Jaringan** (mDNS + TCP:5555 + alamat tersimpan), **Sambungkan**, **Putuskan Semua**, **Pasangkan** (`IP:Port` + kode 6 digit), serta **riwayat 5 alamat terakhir**.
+- **Pasang & Reverse APK**
   - Memasang atau memperbarui APK (`adb install -r`) tanpa menghapus data aplikasi.
   - Mendukung **drag & drop** file `.apk`, file picker, **Inspeksi APK** (`aapt2`), **Split APKs (`install-multiple`)**, opsi `-d` (*allow downgrade*) dan `-g` (*grant runtime permissions*), serta riwayat 5 APK terakhir.
+  - **APK Content Explorer** bawaan (melihat daftar `classes*.dex`, ABI `lib/`, dan isi file di dalam `.apk` dengan filter pencarian).
+  - **Reverse / Decompile APK**: pilih APK lokal atau **ambil langsung dari daftar aplikasi di HP**, lalu buka di **JADX-GUI** atau decompile dengan **jadx** / **apktool**.
 - **Aplikasi Terpasang**
   - Menampilkan daftar paket terpasang (`pm list packages -3` atau semua paket) dengan kotak pencarian.
   - Aksi cepat: **Info** (`versionName`, `versionCode`, `targetSdk` & **Grant/Revoke** izin runtime), **Logcat**, **Ekstrak APK** (`pm path` + `adb pull`), **Buka**, **Hentikan**, **Hapus Data**, dan **Hapus** (konfirmasi dua klik).
 - **Logcat**
+  - Pemilih **Pilih App** yang dapat difilter ketik langsung dari daftar aplikasi perangkat, dilengkapi tombol **Buka App** untuk menjalankan aplikasi sebelum streaming.
   - Mengalirkan `logcat -v threadtime` per aplikasi (`--pid=PID`) maupun mode **Semua Proses** (`All-Process`).
   - Pewarnaan level (`V / D / I / W / E`), sorotan khusus baris **Crash / Exception**, tombol **Hanya Crash**, filter teks & **Regex**, **PID Otomatis**, **Gulir Otomatis**, **Salin**, dan **Simpan...** (`.txt`/`.log`).
 - **Berkas Perangkat (File Explorer)**
@@ -66,7 +70,8 @@
   - Memeriksa lokasi `adb`, versi, dan status server, dilengkapi tombol **Restart Server ADB**.
   - Mencari `adb` otomatis di `RAKIT_ADB`/`ADB_PATH`, `PATH`, `ANDROID_HOME`/`ANDROID_SDK_ROOT`, folder SDK umum, dan folder sebelah `rakit.exe`.
   - Jika `adb` belum ditemukan, tersedia tombol **Unduh Platform-Tools (ZIP)**, tautan resmi Android SDK, dan pemilih `adb.exe` manual.
-- **Bahasa UI (`ID / EN`), Shortcut Global, CLI Preview & Persistensi**
+- **Splash Screen, Mode GUI Tanpa CMD, Bahasa (`ID / EN`), Shortcut & Persistensi**
+  - Splash screen saat startup dan berjalan langsung tanpa jendela CMD di Windows (output terminal tetap aktif saat dipanggil dengan argumen CLI).
   - Tombol ganti bahasa **ID / EN** di Top Bar (seluruh tombol dan label menyesuaikan bahasa aktif).
   - Shortcut keyboard: `Ctrl+K` (Command Palette), `Ctrl+R` (Refresh tab aktif), `Ctrl+L` (Bersihkan Logcat), `Ctrl+1`–`Ctrl+7` (pindah tab cepat).
   - Pratinjau perintah CLI yang setara di bagian bawah serta persistensi pengaturan di `%APPDATA%\rakit\config.cfg` (Windows) atau `~/.config/rakit/config.cfg` (macOS/Linux).
@@ -89,6 +94,10 @@
 | `rakit deeplink <URI> [-p <PKG>]` | Mengirim deep link (`ACTION_VIEW`) ke perangkat. |
 
 Opsi global: `-s, --serial <SERIAL>` (bisa diletakkan sebelum atau sesudah subperintah).
+
+### Panduan Penggunaan
+
+Lihat dokumentasi langkah demi langkah (GUI, CLI, shortcut, konfigurasi, dan troubleshooting) di **[docs/USAGE.md](docs/USAGE.md)**.
 
 ### Build & Pengujian
 
@@ -123,17 +132,20 @@ Binary hasil kompilasi berada di `target\release\rakit.exe`.
 ### Key Features
 
 - **Devices, Device Details, Screen Record & Wireless ADB**
-  - Auto-polls connected devices every 3 seconds with a `--serial` selector.
+  - Auto-polls connected devices every 3 seconds with form-factor vector icons (**Mobile**, **Tablet**, **Android TV**, **Wear OS**, **Emulator**) and a `--serial` selector (click **Active** again to return to Auto).
   - Quick actions per device: **Use**, **Mirror (`scrcpy`)**, **Logcat**, **Screenshot** (PNG via `screencap`), and **Record** (MP4 via `screenrecord`).
-  - **Device Details** card (Model, Android/API level, ABI, screen resolution & density, Wi-Fi IP, battery level) with a **Create Bugreport** (`.zip`) button.
-  - **Wireless ADB (Wi-Fi)** panel for **Connect**, **Disconnect All**, **Pair** (`IP:Port` + 6-digit code), plus **recent 5-address history**.
-- **Install APK**
+  - Collapsible **Device Details** card (Model, Android/API level, ABI, screen resolution & density, Wi-Fi IP, battery level) with a **Create Bugreport** (`.zip`) button.
+  - **Wireless ADB (Wi-Fi)** panel with **Scan Network** (mDNS + TCP:5555 + saved addresses), **Connect**, **Disconnect All**, **Pair** (`IP:Port` + 6-digit code), plus **recent 5-address history**.
+- **Install & Reverse APK**
   - Installs or updates APKs (`adb install -r`) while preserving existing app data.
   - Supports `.apk` **drag & drop**, file picker, **Inspect APK** (`aapt2`), **Split APKs (`install-multiple`)**, `-d` (allow downgrade) and `-g` (grant all runtime permissions) flags, plus a history of the last 5 APKs.
+  - Built-in **APK Content Explorer** (lists `classes*.dex`, native `lib/` ABIs, and searchable ZIP entries).
+  - **Reverse / Decompile APK**: use a local `.apk` or **pull directly from installed device apps**, then launch **JADX-GUI** or decompile via **jadx** / **apktool**.
 - **Installed Apps**
   - Lists installed packages (`pm list packages -3` or all packages) with a live search filter.
   - Quick actions: **Info** (`versionName`, `versionCode`, `targetSdk` & **Grant/Revoke** runtime permissions), **Logcat**, **Extract APK** (`pm path` + `adb pull`), **Launch**, **Stop**, **Clear**, and **Uninstall** (two-click confirmation).
 - **Logcat**
+  - Searchable **Pick App** dropdown populated from installed device apps, plus a **Launch App** button to start the app directly from the Logcat tab.
   - Streams `logcat -v threadtime` per app (`--pid=PID`) or in **All-Process** mode.
   - Color-coded levels (`V / D / I / W / E`), **Crash / Exception** highlighting, **Crashes Only** toggle, substring & **Regex** filter, **Auto-PID**, **Auto-scroll**, **Copy**, and **Save...** (`.txt`/`.log`).
 - **Device Files (File Explorer)**
@@ -147,7 +159,8 @@ Binary hasil kompilasi berada di `target\release\rakit.exe`.
   - Checks `adb` path, version, and server status, with a **Restart ADB Server** button.
   - Automatically searches `RAKIT_ADB`/`ADB_PATH`, `PATH`, `ANDROID_HOME`/`ANDROID_SDK_ROOT`, common OS SDK paths, and next to `rakit.exe`.
   - When `adb` is missing, provides a **Download Platform-Tools (ZIP)** button, official Android SDK link, and manual `adb` picker.
-- **Bilingual UI (`ID / EN`), Global Shortcuts, CLI Preview & Persistent Settings**
+- **Splash Screen, Console-Free GUI, Bilingual UI (`ID / EN`), Shortcuts & Settings**
+  - Startup splash screen and console-free GUI launch on Windows (while still attaching to the parent terminal when invoked with CLI arguments).
   - **ID / EN** language switcher in the Top Bar (all buttons and labels adapt to the active language).
   - Keyboard shortcuts: `Ctrl+K` (Command Palette), `Ctrl+R` (Refresh active tab), `Ctrl+L` (Clear Logcat), `Ctrl+1`–`Ctrl+7` (quick tab switching).
   - Live equivalent CLI command bar at the bottom and persistent settings saved to `%APPDATA%\rakit\config.cfg` (Windows) or `~/.config/rakit/config.cfg` (macOS/Linux).
@@ -170,6 +183,10 @@ Binary hasil kompilasi berada di `target\release\rakit.exe`.
 | `rakit deeplink <URI> [-p <PKG>]` | Send a deep link (`ACTION_VIEW`) to the device. |
 
 Global option: `-s, --serial <SERIAL>` (can be placed before or after any subcommand).
+
+### Usage Guide
+
+For complete step-by-step documentation (GUI tabs, CLI examples, shortcuts, configuration, and troubleshooting), see **[docs/USAGE.md](docs/USAGE.md)**.
 
 ### Building & Testing
 
@@ -204,6 +221,7 @@ The compiled binary is placed at `target\release\rakit.exe`.
 - [`src/adb.rs`](src/adb.rs) — ADB discovery, command execution, package management, Wireless ADB, screenshot, screenrecord, port forwarding, deep links, file transfer, and logcat parsing.
 - [`src/device.rs`](src/device.rs) — `adb devices -l` parser & device selection rules.
 - [`src/pattern.rs`](src/pattern.rs) — Zero-dependency regex matcher for Logcat filtering.
+- [`src/reverse.rs`](src/reverse.rs) — Built-in APK ZIP Central Directory parser & `jadx` / `apktool` integration.
 - [`src/config.rs`](src/config.rs) — Local configuration persistence (`config.cfg`).
 - [`src/error.rs`](src/error.rs) — Structured error types (`thiserror`).
 - [`build.rs`](build.rs) — Embeds Windows `.exe` icon from [`screen/favicon.ico`](screen/favicon.ico) during Windows builds.

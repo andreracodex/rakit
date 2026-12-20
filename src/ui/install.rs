@@ -5,10 +5,11 @@ use eframe::egui::{self, Color32, FontId, Frame, Margin, RichText, Rounding, Str
 
 use crate::adb;
 use crate::device::select_device;
+use crate::reverse;
 
 use super::{
-    banner, t, BgMsg, RakitApp, AMBER, AMBER_BG, AMBER_BORDER, BG_PANEL, BORDER, GREEN, RED,
-    RED_BG, RED_BORDER, TEXT_MUTED, TEXT_PRI,
+    banner, draw_device_icon, draw_status_dot, t, BgMsg, RakitApp, AMBER, AMBER_BG, AMBER_BORDER,
+    BG_PANEL, BORDER, GREEN, RED, RED_BG, RED_BORDER, TEXT_MUTED, TEXT_PRI,
 };
 
 impl RakitApp {
@@ -80,15 +81,34 @@ impl RakitApp {
         ui.separator();
         ui.add_space(12.0);
 
+        egui::ScrollArea::vertical()
+            .id_salt("install_main_scroll")
+            .show(ui, |ui| {
+
         match select_device(&self.devices, self.selected_serial.as_deref(), "install <file.apk>") {
             Ok(dev) => {
-                ui.horizontal(|ui| {
+                let kind = dev.form_factor();
+                let device_name = self
+                    .device_details
+                    .as_ref()
+                    .filter(|d| d.serial == dev.serial)
+                    .map(|d| format!("{} {}", d.manufacturer, d.model).trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| dev.model.clone())
+                    .unwrap_or_else(|| "-".to_string());
+
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Target:").color(TEXT_MUTED));
-                    ui.label(RichText::new("●").size(9.0).color(GREEN));
+                    draw_status_dot(ui, GREEN);
+                    draw_device_icon(ui, kind, GREEN);
                     ui.label(RichText::new(&dev.serial).monospace().color(TEXT_PRI));
-                    if let Some(m) = &dev.model {
-                        ui.label(RichText::new(format!("({})", m)).color(TEXT_MUTED));
-                    }
+                    ui.label(RichText::new(format!("·  {}", device_name)).color(TEXT_PRI));
+                    ui.label(
+                        RichText::new(format!("[{}]", kind.label()))
+                            .monospace()
+                            .size(11.5)
+                            .color(TEXT_MUTED),
+                    );
                 });
             }
             Err(e) => {
@@ -167,6 +187,17 @@ impl RakitApp {
                 .clicked()
             {
                 self.start_inspect_apk();
+            }
+            let contents_lbl = if self.apk_contents_loading {
+                t(self.lang, "Membaca ZIP...", "Reading ZIP...")
+            } else {
+                t(self.lang, "Isi APK", "APK Contents")
+            };
+            if ui
+                .add_enabled(!self.apk_contents_loading, egui::Button::new(contents_lbl))
+                .clicked()
+            {
+                self.start_inspect_apk_contents();
             }
             ui.label(
                 RichText::new(t(
@@ -293,6 +324,246 @@ impl RakitApp {
             }
         }
 
+        ui.add_space(12.0);
+        Frame::none()
+            .fill(BG_PANEL)
+            .stroke(Stroke::new(1.0_f32, BORDER))
+            .rounding(Rounding::same(6.0))
+            .inner_margin(Margin::symmetric(14.0, 10.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new("Reverse / Decompile APK")
+                        .strong()
+                        .size(12.5)
+                        .color(TEXT_PRI),
+                );
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(t(self.lang, "Dari App Hape:", "From Device App:"))
+                            .size(12.0)
+                            .color(TEXT_MUTED),
+                    );
+                    let mut need_refresh_apps = false;
+                    let selected_lbl = if self.reverse_selected_app.is_empty() {
+                        t(self.lang, "Pilih App...", "Pick App...").to_string()
+                    } else {
+                        self.reverse_selected_app.clone()
+                    };
+                    egui::ComboBox::from_id_salt("reverse_app_picker")
+                        .selected_text(RichText::new(selected_lbl).monospace().size(11.5))
+                        .width(230.0)
+                        .show_ui(ui, |ui| {
+                            if self.apps.is_empty() {
+                                let msg = if self.apps_loading {
+                                    t(self.lang, "Memuat daftar aplikasi...", "Loading apps...")
+                                } else {
+                                    t(self.lang, "Muat daftar aplikasi", "Load installed apps")
+                                };
+                                if ui.selectable_label(false, msg).clicked() && !self.apps_loading {
+                                    need_refresh_apps = true;
+                                }
+                            } else {
+                                ui.add(
+                                    TextEdit::singleline(&mut self.reverse_app_filter)
+                                        .hint_text(t(
+                                            self.lang,
+                                            "Ketik untuk filter...",
+                                            "Type to filter...",
+                                        ))
+                                        .font(FontId::monospace(11.5))
+                                        .desired_width(210.0),
+                                );
+                                ui.separator();
+                                let filter = self.reverse_app_filter.trim().to_ascii_lowercase();
+                                let mut any = false;
+                                for pkg in &self.apps {
+                                    if !filter.is_empty()
+                                        && !pkg.to_ascii_lowercase().contains(&filter)
+                                    {
+                                        continue;
+                                    }
+                                    any = true;
+                                    let active = self.reverse_selected_app == *pkg;
+                                    if ui
+                                        .selectable_label(
+                                            active,
+                                            RichText::new(pkg).monospace().size(11.5),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.reverse_selected_app = pkg.clone();
+                                    }
+                                }
+                                if !any {
+                                    ui.label(
+                                        RichText::new(t(
+                                            self.lang,
+                                            "Tidak ada yang cocok.",
+                                            "No matching apps.",
+                                        ))
+                                        .size(11.5)
+                                        .color(TEXT_MUTED),
+                                    );
+                                }
+                                ui.separator();
+                                if ui
+                                    .selectable_label(
+                                        false,
+                                        RichText::new(t(
+                                            self.lang,
+                                            "Muat ulang daftar",
+                                            "Refresh list",
+                                        ))
+                                        .size(11.5)
+                                        .color(TEXT_MUTED),
+                                    )
+                                    .clicked()
+                                {
+                                    need_refresh_apps = true;
+                                }
+                            }
+                        });
+                    if need_refresh_apps {
+                        self.refresh_apps();
+                    }
+
+                    let can_pull = !self.reverse_busy && !self.reverse_selected_app.is_empty();
+                    let pull_lbl = if self.reverse_busy {
+                        t(self.lang, "Mengambil...", "Pulling...")
+                    } else {
+                        t(self.lang, "Ambil & Muat APK", "Pull & Load APK")
+                    };
+                    if ui.add_enabled(can_pull, egui::Button::new(pull_lbl)).clicked() {
+                        self.pull_selected_app_for_reverse();
+                    }
+                });
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_enabled(
+                        !self.reverse_busy && self.jadx_gui_path.is_some(),
+                        egui::Button::new(t(self.lang, "Buka di JADX-GUI", "Open in JADX-GUI")),
+                    )
+                    .on_disabled_hover_text(t(
+                        self.lang,
+                        "Pasang jadx-gui di PATH untuk membuka GUI decompiler",
+                        "Install jadx-gui in PATH to open the GUI decompiler",
+                    ))
+                    .clicked()
+                    .then(|| self.run_jadx_gui());
+
+                    ui.add_enabled(
+                        !self.reverse_busy && self.jadx_cli_path.is_some(),
+                        egui::Button::new(t(self.lang, "Decompile (jadx)", "Decompile (jadx)")),
+                    )
+                    .on_disabled_hover_text(t(
+                        self.lang,
+                        "Pasang jadx di PATH untuk decompile ke Java",
+                        "Install jadx in PATH to decompile to Java",
+                    ))
+                    .clicked()
+                    .then(|| self.run_decompile(false));
+
+                    ui.add_enabled(
+                        !self.reverse_busy && self.apktool_path.is_some(),
+                        egui::Button::new(t(self.lang, "Decompile (apktool)", "Decompile (apktool)")),
+                    )
+                    .on_disabled_hover_text(t(
+                        self.lang,
+                        "Pasang apktool di PATH untuk decompile ke Smali/Resources",
+                        "Install apktool in PATH to decompile to Smali/Resources",
+                    ))
+                    .clicked()
+                    .then(|| self.run_decompile(true));
+                });
+
+                if let Some(res) = &self.reverse_result {
+                    ui.add_space(8.0);
+                    match res {
+                        Ok(msg) => banner(
+                            ui,
+                            Color32::from_rgb(15, 28, 20),
+                            Color32::from_rgb(42, 95, 56),
+                            GREEN,
+                            "[reverse]",
+                            msg,
+                        ),
+                        Err(err) => banner(ui, RED_BG, RED_BORDER, RED, "[reverse]", err),
+                    }
+                }
+            });
+
+        if let Some(contents_res) = &self.apk_contents {
+            ui.add_space(12.0);
+            match contents_res {
+                Ok(summary) => {
+                    Frame::none()
+                        .fill(BG_PANEL)
+                        .stroke(Stroke::new(1.0_f32, BORDER))
+                        .rounding(Rounding::same(6.0))
+                        .inner_margin(Margin::symmetric(14.0, 10.0))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} ({} files)   |   DEX: {}   |   ABI: {}",
+                                        t(self.lang, "Isi APK", "APK Contents"),
+                                        summary.total_entries,
+                                        if summary.dex_files.is_empty() {
+                                            "-".to_string()
+                                        } else {
+                                            summary.dex_files.join(", ")
+                                        },
+                                        if summary.native_abis.is_empty() {
+                                            "-".to_string()
+                                        } else {
+                                            summary.native_abis.join(", ")
+                                        },
+                                    ))
+                                    .monospace()
+                                    .size(12.0)
+                                    .color(TEXT_PRI),
+                                );
+                            });
+                            ui.add_space(6.0);
+                            ui.add(
+                                TextEdit::singleline(&mut self.apk_contents_filter)
+                                    .hint_text(t(
+                                        self.lang,
+                                        "Filter isi APK (contoh: .so, .dex, assets/)...",
+                                        "Filter APK entries (e.g. .so, .dex, assets/)...",
+                                    ))
+                                    .font(FontId::monospace(11.5))
+                                    .desired_width(280.0),
+                            );
+                            ui.add_space(6.0);
+                            let q = self.apk_contents_filter.trim().to_ascii_lowercase();
+                            egui::ScrollArea::vertical()
+                                .id_salt("apk_zip_entries_scroll")
+                                .max_height(180.0)
+                                .show(ui, |ui| {
+                                    for entry in summary.entries.iter().filter(|e| {
+                                        q.is_empty() || e.name.to_ascii_lowercase().contains(&q)
+                                    }) {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{:<55}  ({} B)",
+                                                entry.name, entry.uncompressed_size
+                                            ))
+                                            .monospace()
+                                            .size(11.0)
+                                            .color(TEXT_MUTED),
+                                        );
+                                    }
+                                });
+                        });
+                }
+                Err(err) => banner(ui, RED_BG, RED_BORDER, RED, "[zip]", err),
+            }
+        }
+
         if let Some(res) = &self.install_result {
             ui.add_space(14.0);
             match res {
@@ -307,6 +578,83 @@ impl RakitApp {
                 Err(err) => banner(ui, RED_BG, RED_BORDER, RED, "[gagal]", err),
             }
         }
+            });
+    }
+
+    pub(super) fn start_inspect_apk_contents(&mut self) {
+        let apk = PathBuf::from(self.apk_path.trim());
+        if !apk.is_file() {
+            self.apk_contents = Some(Err(format!(
+                "Berkas APK tidak ditemukan: {}",
+                apk.display()
+            )));
+            return;
+        }
+        self.apk_contents_loading = true;
+        self.apk_contents = None;
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        thread::spawn(move || {
+            let res = reverse::inspect_apk_contents(&apk).map_err(|e| e.to_string());
+            let _ = tx.send(BgMsg::ApkContentsDone(res));
+            ctx.request_repaint();
+        });
+    }
+
+    fn run_jadx_gui(&mut self) {
+        let apk = PathBuf::from(self.apk_path.trim());
+        if !apk.is_file() {
+            self.reverse_result = Some(Err(format!(
+                "Berkas APK tidak ditemukan: {}",
+                apk.display()
+            )));
+            return;
+        }
+        let Some(jadx_gui) = self.jadx_gui_path.clone() else {
+            return;
+        };
+        match reverse::launch_jadx_gui(&jadx_gui, &apk) {
+            Ok(()) => {
+                self.reverse_result = Some(Ok(format!("JADX-GUI dibuka untuk {}", apk.display())));
+            }
+            Err(e) => self.reverse_result = Some(Err(e.to_string())),
+        }
+    }
+
+    fn run_decompile(&mut self, use_apktool: bool) {
+        let apk = PathBuf::from(self.apk_path.trim());
+        if !apk.is_file() {
+            self.reverse_result = Some(Err(format!(
+                "Berkas APK tidak ditemukan: {}",
+                apk.display()
+            )));
+            return;
+        }
+        let Some(out_dir) = rfd::FileDialog::new().pick_folder() else {
+            return;
+        };
+        let tool_path = if use_apktool {
+            self.apktool_path.clone()
+        } else {
+            self.jadx_cli_path.clone()
+        };
+        let Some(tool) = tool_path else {
+            return;
+        };
+        self.reverse_busy = true;
+        self.reverse_result = None;
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        thread::spawn(move || {
+            let res = if use_apktool {
+                reverse::decompile_with_apktool(&tool, &apk, &out_dir)
+            } else {
+                reverse::decompile_with_jadx(&tool, &apk, &out_dir)
+            }
+            .map_err(|e| e.to_string());
+            let _ = tx.send(BgMsg::ReverseActionDone(res));
+            ctx.request_repaint();
+        });
     }
 
     fn start_inspect_apk(&mut self) {
@@ -372,6 +720,39 @@ impl RakitApp {
                 })
                 .map_err(|e| e.to_string());
             let _ = tx.send(BgMsg::InstallDone(res));
+            ctx.request_repaint();
+        });
+    }
+
+    fn pull_selected_app_for_reverse(&mut self) {
+        let app_id = self.reverse_selected_app.trim().to_string();
+        if app_id.is_empty() {
+            return;
+        }
+        let dev = match select_device(&self.devices, self.selected_serial.as_deref(), "extract") {
+            Ok(d) => d.clone(),
+            Err(e) => {
+                self.reverse_result = Some(Err(e.to_string()));
+                return;
+            }
+        };
+        let dest_dir = std::env::temp_dir().join("rakit_apks");
+        let _ = std::fs::create_dir_all(&dest_dir);
+        let dest = dest_dir.join(format!("{}.apk", app_id));
+
+        self.reverse_busy = true;
+        self.reverse_result = None;
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        let custom_adb = self.custom_adb_path.clone();
+        thread::spawn(move || {
+            let res = adb::find_adb(custom_adb.as_deref())
+                .and_then(|p| {
+                    adb::extract_app_apk(&p, &dev.serial, &app_id, &dest)?;
+                    Ok(dest)
+                })
+                .map_err(|e| e.to_string());
+            let _ = tx.send(BgMsg::PulledForReverse(res));
             ctx.request_repaint();
         });
     }

@@ -5,6 +5,7 @@ mod config;
 mod device;
 mod error;
 mod pattern;
+mod reverse;
 mod ui;
 
 use std::path::PathBuf;

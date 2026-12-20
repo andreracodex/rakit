@@ -11,8 +11,9 @@ use crate::adb::{self, MdnsServiceKind};
 use crate::device::select_device;
 
 use super::{
-    banner, t, BgMsg, RakitApp, Tab, AMBER, AMBER_BG, AMBER_BORDER, BG_CARD, BG_PANEL, BLUE,
-    BORDER, GREEN, RED, RED_BG, RED_BORDER, TEXT_MUTED, TEXT_PRI,
+    banner, draw_device_icon, draw_status_dot, t, BgMsg, RakitApp, Tab, AMBER, AMBER_BG,
+    AMBER_BORDER, BG_CARD, BG_PANEL, BLUE, BORDER, GREEN, RED, RED_BG, RED_BORDER, TEXT_MUTED,
+    TEXT_PRI,
 };
 
 impl RakitApp {
@@ -130,9 +131,14 @@ impl RakitApp {
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         let custom_adb = self.custom_adb_path.clone();
+        let mut known = self.wireless_history.clone();
+        let cur = self.wireless_addr.trim().to_string();
+        if !cur.is_empty() && !known.contains(&cur) {
+            known.push(cur);
+        }
         thread::spawn(move || {
             let res = adb::find_adb(custom_adb.as_deref())
-                .and_then(|p| adb::scan_wireless_devices(&p))
+                .and_then(|p| adb::scan_wireless_devices(&p, &known))
                 .map_err(|e| e.to_string());
             let _ = tx.send(BgMsg::WirelessScanDone(res));
             ctx.request_repaint();
@@ -400,15 +406,18 @@ impl RakitApp {
                                 .show(ui, |ui| {
                                     ui.set_width((table_w - 28.0).max(100.0));
                                     ui.horizontal_wrapped(|ui| {
-                                        ui.add_sized(
-                                            [175.0, 20.0],
-                                            egui::Label::new(
-                                                RichText::new(&d.serial)
-                                                    .monospace()
-                                                    .size(12.5)
-                                                    .color(TEXT_PRI),
-                                            ),
-                                        );
+                                        let form_factor = d.form_factor();
+                                        ui.allocate_ui(egui::vec2(185.0, 20.0), |ui| {
+                                            ui.horizontal(|ui| {
+                                                draw_device_icon(ui, form_factor, TEXT_MUTED);
+                                                ui.label(
+                                                    RichText::new(&d.serial)
+                                                        .monospace()
+                                                        .size(12.5)
+                                                        .color(TEXT_PRI),
+                                                );
+                                            });
+                                        });
 
                                         let (dot, st_col) = match d.state.as_str() {
                                             "device" => (GREEN, GREEN),
@@ -417,7 +426,7 @@ impl RakitApp {
                                         };
                                         ui.allocate_ui(egui::vec2(100.0, 20.0), |ui| {
                                             ui.horizontal(|ui| {
-                                                ui.label(RichText::new("●").size(9.0).color(dot));
+                                                draw_status_dot(ui, dot);
                                                 ui.label(
                                                     RichText::new(&d.state)
                                                         .monospace()
@@ -449,7 +458,7 @@ impl RakitApp {
                                                 if ui
                                                     .button(
                                                         RichText::new(format!(
-                                                            "■ {} ({}s)",
+                                                            "{} ({}s)",
                                                             t(self.lang, "Hentikan", "Stop"),
                                                             elapsed
                                                         ))
