@@ -240,7 +240,9 @@ pub(super) struct RakitApp {
     pub(super) avds_loading: bool,
     pub(super) avd_cold_boot: bool,
     pub(super) device_tool_busy: bool,
+    pub(super) device_tool_status: Option<String>,
     pub(super) device_tool_result: Option<Result<String, String>>,
+    pub(super) pending_wireless_connect: Option<String>,
     pub(super) device_details: Option<DeviceDetails>,
     pub(super) device_details_loading: bool,
     pub(super) device_details_error: Option<String>,
@@ -385,7 +387,9 @@ impl RakitApp {
             avds_loading: false,
             avd_cold_boot: false,
             device_tool_busy: false,
+            device_tool_status: None,
             device_tool_result: None,
+            pending_wireless_connect: None,
             device_details: None,
             device_details_loading: false,
             device_details_error: None,
@@ -575,6 +579,14 @@ impl RakitApp {
                 }
                 BgMsg::DeviceToolDone(res, should_refresh) => {
                     self.device_tool_busy = false;
+                    self.device_tool_status = None;
+                    if res.is_ok() {
+                        if let Some(addr) = self.pending_wireless_connect.take() {
+                            self.push_wireless_history(&addr);
+                        }
+                    } else {
+                        self.pending_wireless_connect = None;
+                    }
                     self.device_tool_result = Some(res);
                     if should_refresh {
                         self.refresh_devices();

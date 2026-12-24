@@ -232,10 +232,31 @@ pub fn restart_server(adb: &Path) -> Result<(), RakitError> {
 
 pub fn wireless_pair(adb: &Path, addr: &str, code: &str) -> Result<String, RakitError> {
     let out = run_capture(adb, &["pair", addr, code], &format!("pairing ke {}", addr))?;
-    Ok(out.trim().to_string())
+    let trimmed = out.trim().to_string();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("failed") || lower.contains("unable") || lower.contains("error") {
+        return Err(RakitError::AdbCommandFailed {
+            context: format!("pairing ke {}", addr),
+            detail: trimmed,
+        });
+    }
+    Ok(trimmed)
 }
 
 pub fn wireless_connect(adb: &Path, addr: &str) -> Result<String, RakitError> {
+    if let Ok(sock_addr) = addr.trim().parse::<std::net::SocketAddr>() {
+        if std::net::TcpStream::connect_timeout(&sock_addr, std::time::Duration::from_secs(2))
+            .is_err()
+        {
+            return Err(RakitError::AdbCommandFailed {
+                context: format!("menyambungkan ke {}", addr),
+                detail: format!(
+                    "Tidak dapat menjangkau {} (port tertutup atau Wireless Debugging dimatikan).",
+                    addr
+                ),
+            });
+        }
+    }
     let out = run_capture(adb, &["connect", addr], &format!("menyambungkan ke {}", addr))?;
     let trimmed = out.trim().to_string();
     let lower = trimmed.to_ascii_lowercase();
@@ -1690,6 +1711,9 @@ pub fn parse_mdns_response_packet_with_fallback(
             .map(|(_, ip)| *ip)
             .or(fallback_ip);
         if let Some(ip) = ip_opt {
+            if ip.octets()[0..3] == [192, 0, 2] {
+                continue;
+            }
             let short_name = svc_name.split('.').next().unwrap_or(&svc_name).to_string();
             let addr = format!("{}:{}", ip, port);
             if !out.iter().any(|d: &DiscoveredWirelessDevice| d.addr == addr) {

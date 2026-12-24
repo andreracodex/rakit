@@ -62,8 +62,13 @@ impl RakitApp {
             return;
         }
         self.device_tool_busy = true;
+        self.device_tool_status = Some(format!(
+            "{} {}...",
+            t(self.lang, "Menyambungkan ke", "Connecting to"),
+            addr
+        ));
         self.device_tool_result = None;
-        self.push_wireless_history(&addr);
+        self.pending_wireless_connect = Some(addr.clone());
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         let custom_adb = self.custom_adb_path.clone();
@@ -85,7 +90,13 @@ impl RakitApp {
             return;
         }
         self.device_tool_busy = true;
+        self.device_tool_status = Some(format!(
+            "{} {}...",
+            t(self.lang, "Memasangkan dengan", "Pairing with"),
+            addr
+        ));
         self.device_tool_result = None;
+        self.pending_wireless_connect = None;
         self.save_config();
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
@@ -101,7 +112,16 @@ impl RakitApp {
 
     pub(super) fn run_wireless_disconnect(&mut self) {
         self.device_tool_busy = true;
+        self.device_tool_status = Some(
+            t(
+                self.lang,
+                "Memutus semua koneksi wireless...",
+                "Disconnecting all wireless devices...",
+            )
+            .to_string(),
+        );
         self.device_tool_result = None;
+        self.pending_wireless_connect = None;
         self.save_config();
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
@@ -180,7 +200,13 @@ impl RakitApp {
 
     pub(super) fn run_screenshot(&mut self, serial: String, dest: PathBuf) {
         self.device_tool_busy = true;
+        self.device_tool_status = Some(format!(
+            "{} {}...",
+            t(self.lang, "Mengambil screenshot", "Taking screenshot of"),
+            serial
+        ));
         self.device_tool_result = None;
+        self.pending_wireless_connect = None;
         self.save_config();
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
@@ -897,6 +923,13 @@ impl RakitApp {
                                 self.wireless_addr = addr;
                             }
                         }
+                        if ui
+                            .small_button(t(self.lang, "Bersihkan", "Clear"))
+                            .clicked()
+                        {
+                            self.wireless_history.clear();
+                            self.save_config();
+                        }
                     });
                 }
 
@@ -974,6 +1007,10 @@ impl RakitApp {
                     }
                 }
 
+                if let Some(status) = &self.device_tool_status {
+                    ui.add_space(8.0);
+                    banner(ui, AMBER_BG, AMBER_BORDER, AMBER, "[...]", status);
+                }
                 if let Some(res) = &self.device_tool_result {
                     ui.add_space(8.0);
                     match res {
