@@ -41,7 +41,16 @@ impl RakitApp {
         });
     }
 
-    fn run_push_file(&mut self, local_path: PathBuf) {
+    pub(super) fn run_push_file(&mut self, local_path: PathBuf) {
+        if adb::parse_run_as_path(&self.files_path).is_some() {
+            self.files_action_result = Some(Err(t(
+                self.lang,
+                "Unggah langsung ke direktori run-as belum didukung; gunakan /sdcard.",
+                "Direct upload to run-as directories is not supported; use /sdcard.",
+            )
+            .to_string()));
+            return;
+        }
         let dev = match select_device(&self.devices, self.selected_serial.as_deref(), "push") {
             Ok(d) => d.clone(),
             Err(e) => {
@@ -202,6 +211,28 @@ impl RakitApp {
                 }
             }
         });
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new("App Data (run-as):")
+                    .monospace()
+                    .size(11.5)
+                    .color(TEXT_MUTED),
+            );
+            ui.add(
+                TextEdit::singleline(&mut self.app_id)
+                    .hint_text("com.example.app")
+                    .font(FontId::monospace(11.5))
+                    .desired_width(185.0),
+            );
+            let pkg = self.app_id.trim().to_string();
+            for (lbl, sub) in [("root", "."), ("shared_prefs", "shared_prefs"), ("databases", "databases")] {
+                if ui.add_enabled(!pkg.is_empty(), egui::Button::new(lbl).small()).clicked() {
+                    self.files_path = format!("run-as:{}:{}", pkg, sub);
+                    self.refresh_files();
+                }
+            }
+        });
 
         if let Some(err) = &self.files_error {
             ui.add_space(8.0);
@@ -348,6 +379,11 @@ impl RakitApp {
 
 fn normalize_remote_dir(raw: &str) -> String {
     let trimmed = raw.trim();
+    if let Some((pkg, sub)) = adb::parse_run_as_path(trimmed) {
+        let clean_sub = sub.trim_end_matches('/');
+        let s = if clean_sub.is_empty() { "." } else { clean_sub };
+        return format!("run-as:{}:{}", pkg, s);
+    }
     if trimmed.is_empty() {
         "/sdcard".to_string()
     } else if trimmed.len() > 1 && trimmed.ends_with('/') {
@@ -358,6 +394,12 @@ fn normalize_remote_dir(raw: &str) -> String {
 }
 
 fn join_remote_path(dir: &str, name: &str) -> String {
+    if let Some((pkg, sub)) = adb::parse_run_as_path(dir) {
+        if sub == "." {
+            return format!("run-as:{}:{}", pkg, name);
+        }
+        return format!("run-as:{}:{}/{}", pkg, sub.trim_end_matches('/'), name);
+    }
     let base = normalize_remote_dir(dir);
     if base == "/" {
         format!("/{}", name)
@@ -367,6 +409,13 @@ fn join_remote_path(dir: &str, name: &str) -> String {
 }
 
 fn parent_remote_dir(dir: &str) -> String {
+    if let Some((pkg, sub)) = adb::parse_run_as_path(dir) {
+        if sub == "." || !sub.contains('/') {
+            return format!("run-as:{}:.", pkg);
+        }
+        let parent = sub.rsplit_once('/').map(|(p, _)| p).unwrap_or(".");
+        return format!("run-as:{}:{}", pkg, parent);
+    }
     let norm = normalize_remote_dir(dir);
     if norm == "/" {
         return "/".to_string();

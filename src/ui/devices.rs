@@ -145,6 +145,39 @@ impl RakitApp {
         });
     }
 
+    pub(super) fn refresh_avds(&mut self) {
+        if self.avds_loading {
+            return;
+        }
+        let Some(emu) = self.emulator_path.clone() else {
+            self.avds.clear();
+            return;
+        };
+        self.avds_loading = true;
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        thread::spawn(move || {
+            let res = adb::list_avds(&emu).map_err(|e| e.to_string());
+            let _ = tx.send(BgMsg::AvdsDone(res));
+            ctx.request_repaint();
+        });
+    }
+
+    pub(super) fn run_start_avd(&mut self, avd_name: String) {
+        let Some(emu) = self.emulator_path.clone() else {
+            return;
+        };
+        match adb::start_avd(&emu, &avd_name, self.avd_cold_boot) {
+            Ok(()) => {
+                self.device_tool_result = Some(Ok(format!(
+                    "Emulator '{}' dijalankan (menunggu boot ADB...).",
+                    avd_name
+                )));
+            }
+            Err(e) => self.device_tool_result = Some(Err(e.to_string())),
+        }
+    }
+
     pub(super) fn run_screenshot(&mut self, serial: String, dest: PathBuf) {
         self.device_tool_busy = true;
         self.device_tool_result = None;
@@ -334,7 +367,13 @@ impl RakitApp {
 
         if self.devices.is_empty() {
             if self.doctor.adb_path.is_some() {
-                self.ui_wireless_adb_card(ui);
+                egui::ScrollArea::vertical()
+                    .id_salt("devices_empty_scroll")
+                    .show(ui, |ui| {
+                        self.ui_wireless_adb_card(ui);
+                        ui.add_space(12.0);
+                        self.ui_emulator_avd_card(ui);
+                    });
             }
             return;
         }
@@ -551,6 +590,8 @@ impl RakitApp {
                 self.ui_device_details_card(ui);
                 ui.add_space(12.0);
                 self.ui_wireless_adb_card(ui);
+                ui.add_space(12.0);
+                self.ui_emulator_avd_card(ui);
             });
 
         if stop_record {
@@ -945,6 +986,83 @@ impl RakitApp {
                             msg,
                         ),
                         Err(err) => banner(ui, RED_BG, RED_BORDER, RED, "[error]", err),
+                    }
+                }
+            });
+    }
+
+    fn ui_emulator_avd_card(&mut self, ui: &mut egui::Ui) {
+        if self.emulator_path.is_none() {
+            return;
+        }
+        Frame::none()
+            .fill(BG_PANEL)
+            .stroke(Stroke::new(1.0_f32, BORDER))
+            .rounding(Rounding::same(6.0))
+            .inner_margin(Margin::symmetric(14.0, 12.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Android Emulator (AVD)")
+                            .strong()
+                            .size(13.5)
+                            .color(TEXT_PRI),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let lbl = if self.avds_loading {
+                            t(self.lang, "Memuat...", "Loading...")
+                        } else {
+                            t(self.lang, "Muat ulang AVD", "Refresh AVDs")
+                        };
+                        if ui
+                            .add_enabled(!self.avds_loading, egui::Button::new(lbl).small())
+                            .clicked()
+                        {
+                            self.refresh_avds();
+                        }
+                        ui.checkbox(&mut self.avd_cold_boot, "Cold Boot");
+                    });
+                });
+                ui.add_space(6.0);
+
+                if self.avds.is_empty() {
+                    ui.label(
+                        RichText::new(t(
+                            self.lang,
+                            "Tidak ada AVD ditemukan (buat AVD lewat Android Studio atau avdmanager).",
+                            "No AVDs found (create an AVD via Android Studio or avdmanager).",
+                        ))
+                        .size(12.0)
+                        .color(TEXT_MUTED),
+                    );
+                } else {
+                    let mut start_target: Option<String> = None;
+                    for avd in &self.avds {
+                        Frame::none()
+                            .fill(BG_CARD)
+                            .stroke(Stroke::new(1.0_f32, BORDER))
+                            .rounding(Rounding::same(4.0))
+                            .inner_margin(Margin::symmetric(10.0, 6.0))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(avd).monospace().size(12.0).color(TEXT_PRI),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if ui
+                                            .small_button(t(self.lang, "Jalankan", "Start"))
+                                            .clicked()
+                                        {
+                                            start_target = Some(avd.clone());
+                                        }
+                                    });
+                                });
+                            });
+                        ui.add_space(4.0);
+                    }
+                    if let Some(avd) = start_target {
+                        self.run_start_avd(avd);
                     }
                 }
             });

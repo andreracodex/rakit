@@ -26,6 +26,7 @@ impl RakitApp {
             match adb::find_adb(custom_adb.as_deref()) {
                 Ok(path) => {
                     st.adb_path = Some(path.clone());
+                    st.emulator_path = adb::find_emulator(Some(&path));
                     match adb::adb_version(&path) {
                         Ok(ver) => {
                             let lines: Vec<String> = ver
@@ -41,14 +42,23 @@ impl RakitApp {
                             });
                             st.adb_version_lines = lines;
                         }
-                        Err(e) => st.error = Some(e.to_string()),
+                        Err(e) => {
+                    st.emulator_path = adb::find_emulator(None);
+                    st.error = Some(e.to_string());
+                }
                     }
                     match adb::check_server_connection(&path) {
                         Ok(()) => st.server_ok = true,
-                        Err(e) => st.error = Some(e.to_string()),
+                        Err(e) => {
+                    st.emulator_path = adb::find_emulator(None);
+                    st.error = Some(e.to_string());
+                }
                     }
                 }
-                Err(e) => st.error = Some(e.to_string()),
+                Err(e) => {
+                    st.emulator_path = adb::find_emulator(None);
+                    st.error = Some(e.to_string());
+                }
             }
             let _ = tx.send(BgMsg::DoctorDone(st));
             ctx.request_repaint();
@@ -74,6 +84,7 @@ impl RakitApp {
             match adb::find_adb(custom_adb.as_deref()) {
                 Ok(path) => {
                     st.adb_path = Some(path.clone());
+                    st.emulator_path = adb::find_emulator(Some(&path));
                     if let Err(e) = adb::restart_server(&path) {
                         st.error = Some(e.to_string());
                     } else {
@@ -94,7 +105,10 @@ impl RakitApp {
                         st.adb_version_lines = lines;
                     }
                 }
-                Err(e) => st.error = Some(e.to_string()),
+                Err(e) => {
+                    st.emulator_path = adb::find_emulator(None);
+                    st.error = Some(e.to_string());
+                }
             }
             let _ = tx.send(BgMsg::ServerRestarted(st));
             ctx.request_repaint();

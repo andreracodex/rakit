@@ -25,7 +25,7 @@ use crate::adb::{
     PortForwardRule, RemoteFileEntry,
 };
 use crate::config::{Lang, RakitConfig};
-use crate::device::{Device, DeviceFormFactor};
+use crate::device::{select_device, Device, DeviceFormFactor};
 use crate::pattern::RegexMatcher;
 use crate::reverse::ApkZipSummary;
 
@@ -119,6 +119,7 @@ pub(super) enum BgMsg {
     DeviceDetailsDone(String, Result<DeviceDetails, String>),
     DeviceToolDone(Result<String, String>, bool),
     WirelessScanDone(Result<Vec<DiscoveredWirelessDevice>, String>),
+    AvdsDone(Result<Vec<String>, String>),
     ScreenRecordDone(Result<String, String>),
     InstallDone(Result<String, String>),
     LocalApkInfoDone(Result<LocalApkInfo, String>),
@@ -145,6 +146,7 @@ pub(super) struct DoctorState {
     pub(super) adb_version_lines: Vec<String>,
     pub(super) server_ok: bool,
     pub(super) scrcpy_path: Option<PathBuf>,
+    pub(super) emulator_path: Option<PathBuf>,
     pub(super) jadx_gui_path: Option<PathBuf>,
     pub(super) jadx_cli_path: Option<PathBuf>,
     pub(super) apktool_path: Option<PathBuf>,
@@ -233,6 +235,10 @@ pub(super) struct RakitApp {
     pub(super) wireless_discovered: Vec<DiscoveredWirelessDevice>,
     pub(super) wireless_scan_done_once: bool,
     pub(super) scrcpy_path: Option<PathBuf>,
+    pub(super) emulator_path: Option<PathBuf>,
+    pub(super) avds: Vec<String>,
+    pub(super) avds_loading: bool,
+    pub(super) avd_cold_boot: bool,
     pub(super) device_tool_busy: bool,
     pub(super) device_tool_result: Option<Result<String, String>>,
     pub(super) device_details: Option<DeviceDetails>,
@@ -374,6 +380,10 @@ impl RakitApp {
             wireless_discovered: Vec::new(),
             wireless_scan_done_once: false,
             scrcpy_path: None,
+            emulator_path: None,
+            avds: Vec::new(),
+            avds_loading: false,
+            avd_cold_boot: false,
             device_tool_busy: false,
             device_tool_result: None,
             device_details: None,
@@ -521,14 +531,20 @@ impl RakitApp {
             match msg {
                 BgMsg::DoctorDone(st) => {
                     self.scrcpy_path = st.scrcpy_path.clone();
+                    let emu_changed = self.emulator_path != st.emulator_path;
+                    self.emulator_path = st.emulator_path.clone();
                     self.jadx_gui_path = st.jadx_gui_path.clone();
                     self.jadx_cli_path = st.jadx_cli_path.clone();
                     self.apktool_path = st.apktool_path.clone();
                     self.doctor = st;
+                    if emu_changed && self.emulator_path.is_some() {
+                        self.refresh_avds();
+                    }
                 }
                 BgMsg::ServerRestarted(st) => {
                     self.restarting_server = false;
                     self.scrcpy_path = st.scrcpy_path.clone();
+                    self.emulator_path = st.emulator_path.clone();
                     self.jadx_gui_path = st.jadx_gui_path.clone();
                     self.jadx_cli_path = st.jadx_cli_path.clone();
                     self.apktool_path = st.apktool_path.clone();
@@ -569,6 +585,13 @@ impl RakitApp {
                     self.wireless_scan_done_once = true;
                     match res {
                         Ok(list) => self.wireless_discovered = list,
+                        Err(e) => self.device_tool_result = Some(Err(e)),
+                    }
+                }
+                BgMsg::AvdsDone(res) => {
+                    self.avds_loading = false;
+                    match res {
+                        Ok(list) => self.avds = list,
                         Err(e) => self.device_tool_result = Some(Err(e)),
                     }
                 }
@@ -1017,6 +1040,19 @@ impl eframe::App for RakitApp {
         if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::L)) && self.tab == Tab::Logcat {
             self.log_lines.clear();
         }
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::S)) {
+            if let Ok(dev) = select_device(&self.devices, self.selected_serial.as_deref(), "screenshot") {
+                let serial = dev.serial.clone();
+                if let Some(dest) = rfd::FileDialog::new()
+                    .add_filter("PNG Image", &["png"])
+                    .set_file_name(format!("screenshot-{}.png", serial))
+                    .save_file()
+                {
+                    self.run_screenshot(serial, dest);
+                    self.tab = Tab::Devices;
+                }
+            }
+        }
         let tab_shortcut = ctx.input(|i| {
             if !i.modifiers.command {
                 return None;
@@ -1076,6 +1112,10 @@ impl eframe::App for RakitApp {
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         for f in dropped {
             if let Some(path) = f.path {
+                if self.tab == Tab::Files && path.is_file() {
+                    self.run_push_file(path);
+                    break;
+                }
                 let is_apk = path
                     .extension()
                     .and_then(|e| e.to_str())
@@ -1323,7 +1363,7 @@ impl eframe::App for RakitApp {
                     }
                     ui.add_space(6.0);
                     ui.label(
-                        RichText::new("Ctrl+R Refresh · Ctrl+L Clear\nCtrl+Tab Switch Tab")
+                        RichText::new("Ctrl+R Refresh · Ctrl+S Shot\nCtrl+L Clear · Ctrl+Tab Switch")
                             .monospace()
                             .size(10.0)
                             .color(Color32::from_rgb(95, 104, 116)),

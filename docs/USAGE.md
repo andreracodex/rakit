@@ -34,8 +34,9 @@ Rakit adalah satu binary tunggal (`rakit.exe` di Windows, `rakit` di macOS/Linux
 - **Shortcut Keyboard**:
   - `Ctrl+K` — Buka **Command Palette** untuk lompat cepat antar tab atau refresh perangkat.
   - `Ctrl+R` — Refresh data pada tab yang sedang aktif.
+  - `Ctrl+S` — Ambil screenshot cepat dari perangkat aktif.
   - `Ctrl+L` — Bersihkan isi **Logcat** (saat berada di tab Logcat).
-  - `Ctrl+1` s/d `Ctrl+7` — Pindah cepat ke tab **Perangkat** (`1`), **Pasang APK** (`2`), **Aplikasi** (`3`), **Logcat** (`4`), **Berkas** (`5`), **Alat** (`6`), **Doctor** (`7`).
+  - `Ctrl+1` s/d `Ctrl+8` — Pindah cepat ke tab **Perangkat** (`1`), **Pasang APK** (`2`), **Aplikasi** (`3`), **Logcat** (`4`), **Berkas** (`5`), **Alat** (`6`), **Doctor** (`7`), **Bantuan** (`8`).
   - `Ctrl+Tab` / `Ctrl+Shift+Tab` — Berpindah ke tab berikutnya / sebelumnya.
 
 #### B. Tab 1 — Perangkat (`Ctrl+1`)
@@ -54,6 +55,8 @@ Rakit adalah satu binary tunggal (`rakit.exe` di Windows, `rakit` di macOS/Linux
    - **Pindai Jaringan**: Mencari perangkat Wireless ADB lewat `adb mdns services`, kueri mDNS langsung (`224.0.0.251:5353`), pemindaian subnet lokal port `5555`, dan pengecekan alamat di riwayat.
    - **Pairing** (Android 11+): Aktifkan *Wireless Debugging* di HP → pilih *Pair device with pairing code* → masukkan `IP:Port` pairing dan kode 6 digit → klik **Pasangkan**.
    - **Connect**: Masukkan `IP:Port` koneksi (atau pilih dari **Riwayat**) → klik **Sambungkan**.
+4. **Android Emulator (AVD)**:
+   - Menampilkan daftar AVD yang terpasang (`emulator -list-avds`) beserta opsi **Cold Boot** dan tombol **Jalankan**.
 
 #### C. Tab 2 — Pasang APK (`Ctrl+2`)
 1. **Pasang APK Tunggal**:
@@ -80,7 +83,8 @@ Rakit adalah satu binary tunggal (`rakit.exe` di Windows, `rakit` di macOS/Linux
 
 #### F. Tab 5 — Berkas (`Ctrl+5`)
 - Menjelajahi sistem berkas perangkat (default `/sdcard`, dengan tombol cepat `/sdcard`, `/sdcard/Download`, `/sdcard/Pictures`, dan `< Naik`).
-- **Unggah File...** (`adb push`), **Unduh** (`adb pull`), dan **Hapus** (konfirmasi dua klik).
+- **App Data (`run-as`)**: masukkan package app *debuggable* lalu klik `root`, `shared_prefs`, atau `databases` untuk melihat dan mengunduh file data internal aplikasi tanpa root.
+- Mendukung **drag & drop** file langsung ke tab Berkas untuk mengunggah (`adb push`), **Unggah File...**, **Unduh** (`adb pull`), dan **Hapus** (konfirmasi dua klik).
 
 #### G. Tab 6 — Alat (`Ctrl+6`)
 - **Port Forwarding** (`adb reverse` / `adb forward`) dengan preset `:8080`, `:8081`, `:3000`.
@@ -141,8 +145,9 @@ Rakit ships as a single binary (`rakit.exe` on Windows, `rakit` on macOS/Linux).
 - **Keyboard Shortcuts**:
   - `Ctrl+K` — Open the **Command Palette** to jump between tabs or refresh devices.
   - `Ctrl+R` — Refresh data in the active tab.
+  - `Ctrl+S` — Quick screenshot of the active device.
   - `Ctrl+L` — Clear **Logcat** output (when on the Logcat tab).
-  - `Ctrl+1`–`Ctrl+7` — Switch directly to **Devices** (`1`), **Install APK** (`2`), **Apps** (`3`), **Logcat** (`4`), **Files** (`5`), **Tools** (`6`), **Doctor** (`7`).
+  - `Ctrl+1`–`Ctrl+8` — Switch directly to **Devices** (`1`), **Install APK** (`2`), **Apps** (`3`), **Logcat** (`4`), **Files** (`5`), **Tools** (`6`), **Doctor** (`7`), **Help** (`8`).
   - `Ctrl+Tab` / `Ctrl+Shift+Tab` — Cycle to the next / previous tab.
 
 #### B. Tab 1 — Devices (`Ctrl+1`)
@@ -161,6 +166,8 @@ Rakit ships as a single binary (`rakit.exe` on Windows, `rakit` on macOS/Linux).
    - **Scan Network**: Discovers Wireless ADB devices using `adb mdns services`, direct mDNS queries (`224.0.0.251:5353`), local subnet port `5555` probing, and saved history checks.
    - **Pairing** (Android 11+): Enable *Wireless Debugging* on your phone → choose *Pair device with pairing code* → enter pairing `IP:Port` and 6-digit code → click **Pair**.
    - **Connect**: Enter connection `IP:Port` (or pick from **Recent**) → click **Connect**.
+4. **Android Emulator (AVD)**:
+   - Lists installed AVDs (`emulator -list-avds`) with a **Cold Boot** option and **Start** button.
 
 #### C. Tab 2 — Install APK (`Ctrl+2`)
 1. **Single APK Install**:
@@ -187,7 +194,8 @@ Rakit ships as a single binary (`rakit.exe` on Windows, `rakit` on macOS/Linux).
 
 #### F. Tab 5 — Files (`Ctrl+5`)
 - Browse device storage (defaults to `/sdcard`, with quick shortcuts `/sdcard`, `/sdcard/Download`, `/sdcard/Pictures`, and `< Up`).
-- **Upload File...** (`adb push`), **Download** (`adb pull`), and **Delete** (two-click confirmation).
+- **App Data (`run-as`)**: enter a debuggable app package and click `root`, `shared_prefs`, or `databases` to inspect and download internal app files without root.
+- Supports **drag & drop** file upload (`adb push`), **Upload File...**, **Download** (`adb pull`), and **Delete** (two-click confirmation).
 
 #### G. Tab 6 — Tools (`Ctrl+6`)
 - **Port Forwarding** (`adb reverse` / `adb forward`) with `:8080`, `:8081`, `:3000` presets.

@@ -61,6 +61,7 @@ Unduh binary siap pakai (tanpa perlu install Rust) dari [GitHub Releases](https:
   - Aksi cepat per perangkat: **Pakai**, **Mirror (`scrcpy`)**, **Logcat**, **Tangkapan Layar** (PNG via `screencap`), dan **Rekam** (MP4 via `screenrecord`).
   - Panel **Info Detail Perangkat** yang dapat disembunyikan/ditampilkan (Model, Android/API level, ABI, resolusi & densitas layar, IP Wi-Fi, level baterai) dilengkapi tombol **Buat Bugreport** (`.zip`).
   - Panel **Wireless ADB (Wi-Fi)** dengan tombol **Pindai Jaringan** (mDNS + TCP:5555 + alamat tersimpan), **Sambungkan**, **Putuskan Semua**, **Pasangkan** (`IP:Port` + kode 6 digit), serta **riwayat 5 alamat terakhir**.
+  - Panel **Android Emulator (AVD)** untuk melihat daftar AVD (`emulator -list-avds`) dan menjalankannya langsung (termasuk opsi **Cold Boot**).
 - **Pasang & Reverse APK**
   - Memasang atau memperbarui APK (`adb install -r`) tanpa menghapus data aplikasi.
   - Mendukung **drag & drop** file `.apk`, file picker, **Inspeksi APK** (`aapt2`), **Split APKs (`install-multiple`)**, opsi `-d` (*allow downgrade*) dan `-g` (*grant runtime permissions*), serta riwayat 5 APK terakhir.
@@ -74,8 +75,8 @@ Unduh binary siap pakai (tanpa perlu install Rust) dari [GitHub Releases](https:
   - Mengalirkan `logcat -v threadtime` per aplikasi (`--pid=PID`) maupun mode **Semua Proses** (`All-Process`).
   - Pewarnaan level (`V / D / I / W / E`), sorotan khusus baris **Crash / Exception**, tombol **Hanya Crash**, filter teks & **Regex**, **PID Otomatis**, **Gulir Otomatis**, **Salin**, dan **Simpan...** (`.txt`/`.log`).
 - **Berkas Perangkat (File Explorer)**
-  - Menjelajah direktori perangkat (`/sdcard`, `/sdcard/Download`, `/sdcard/Pictures`, atau path kustom).
-  - Mendukung **Unggah File (`adb push`)**, **Unduh (`adb pull`)**, dan **Hapus** (konfirmasi dua klik).
+  - Menjelajah direktori perangkat (`/sdcard`, `/sdcard/Download`, `/sdcard/Pictures`, atau path kustom) serta **App Data (`run-as <package>`)** untuk `shared_prefs` & `databases` aplikasi *debuggable*.
+  - Mendukung **drag & drop upload**, **Unggah File (`adb push`)**, **Unduh (`adb pull`)**, dan **Hapus** (konfirmasi dua klik).
 - **Alat Developer (Tools)**
   - **Port Forwarding** (`adb reverse` & `adb forward`) dengan preset port (`:8080`, `:8081`, `:3000`) dan daftar aturan aktif.
   - **Deep Link & Intent Tester** (`am start -W -a ... -d ...`) untuk menguji deep link atau custom intent, lengkap dengan **riwayat 5 URI terakhir**.
@@ -87,7 +88,7 @@ Unduh binary siap pakai (tanpa perlu install Rust) dari [GitHub Releases](https:
 - **Splash Screen, Mode GUI Tanpa CMD, Bahasa (`ID / EN`), Shortcut & Persistensi**
   - Splash screen saat startup dan berjalan langsung tanpa jendela CMD di Windows (output terminal tetap aktif saat dipanggil dengan argumen CLI).
   - Tombol ganti bahasa **ID / EN** di Top Bar (seluruh tombol dan label menyesuaikan bahasa aktif).
-  - Shortcut keyboard: `Ctrl+K` (Command Palette), `Ctrl+R` (Refresh tab aktif), `Ctrl+L` (Bersihkan Logcat), `Ctrl+1`–`Ctrl+7` (pindah tab cepat).
+  - Shortcut keyboard: `Ctrl+K` (Command Palette), `Ctrl+R` (Refresh tab aktif), `Ctrl+S` (Screenshot cepat), `Ctrl+L` (Bersihkan Logcat), `Ctrl+1`–`Ctrl+8` (pindah tab cepat, termasuk tab **Bantuan / Help**), `Ctrl+Tab` (pindah tab).
   - Pratinjau perintah CLI yang setara di bagian bawah serta persistensi pengaturan di `%APPDATA%\rakit\config.cfg` (Windows) atau `~/.config/rakit/config.cfg` (macOS/Linux).
 
 ### Perintah CLI
@@ -150,6 +151,7 @@ Binary hasil kompilasi berada di `target\release\rakit.exe`.
   - Quick actions per device: **Use**, **Mirror (`scrcpy`)**, **Logcat**, **Screenshot** (PNG via `screencap`), and **Record** (MP4 via `screenrecord`).
   - Collapsible **Device Details** card (Model, Android/API level, ABI, screen resolution & density, Wi-Fi IP, battery level) with a **Create Bugreport** (`.zip`) button.
   - **Wireless ADB (Wi-Fi)** panel with **Scan Network** (mDNS + TCP:5555 + saved addresses), **Connect**, **Disconnect All**, **Pair** (`IP:Port` + 6-digit code), plus **recent 5-address history**.
+  - **Android Emulator (AVD)** panel to list installed AVDs (`emulator -list-avds`) and launch them directly (with **Cold Boot** option).
 - **Install & Reverse APK**
   - Installs or updates APKs (`adb install -r`) while preserving existing app data.
   - Supports `.apk` **drag & drop**, file picker, **Inspect APK** (`aapt2`), **Split APKs (`install-multiple`)**, `-d` (allow downgrade) and `-g` (grant all runtime permissions) flags, plus a history of the last 5 APKs.
@@ -163,8 +165,8 @@ Binary hasil kompilasi berada di `target\release\rakit.exe`.
   - Streams `logcat -v threadtime` per app (`--pid=PID`) or in **All-Process** mode.
   - Color-coded levels (`V / D / I / W / E`), **Crash / Exception** highlighting, **Crashes Only** toggle, substring & **Regex** filter, **Auto-PID**, **Auto-scroll**, **Copy**, and **Save...** (`.txt`/`.log`).
 - **Device Files (File Explorer)**
-  - Browse device directories (`/sdcard`, `/sdcard/Download`, `/sdcard/Pictures`, or custom paths).
-  - Supports **Upload File (`adb push`)**, **Download (`adb pull`)**, and **Delete** (two-click confirmation).
+  - Browse device directories (`/sdcard`, `/sdcard/Download`, `/sdcard/Pictures`, or custom paths) plus **App Data (`run-as <package>`)** for `shared_prefs` & `databases` of debuggable apps.
+  - Supports **drag & drop upload**, **Upload File (`adb push`)**, **Download (`adb pull`)**, and **Delete** (two-click confirmation).
 - **Developer Tools**
   - **Port Forwarding** (`adb reverse` & `adb forward`) with port presets (`:8080`, `:8081`, `:3000`) and active rule management.
   - **Deep Link & Intent Tester** (`am start -W -a ... -d ...`) for testing deep links or custom intents, with **recent 5-URI history**.
@@ -176,7 +178,7 @@ Binary hasil kompilasi berada di `target\release\rakit.exe`.
 - **Splash Screen, Console-Free GUI, Bilingual UI (`ID / EN`), Shortcuts & Settings**
   - Startup splash screen and console-free GUI launch on Windows (while still attaching to the parent terminal when invoked with CLI arguments).
   - **ID / EN** language switcher in the Top Bar (all buttons and labels adapt to the active language).
-  - Keyboard shortcuts: `Ctrl+K` (Command Palette), `Ctrl+R` (Refresh active tab), `Ctrl+L` (Clear Logcat), `Ctrl+1`–`Ctrl+7` (quick tab switching).
+  - Keyboard shortcuts: `Ctrl+K` (Command Palette), `Ctrl+R` (Refresh active tab), `Ctrl+S` (Quick screenshot), `Ctrl+L` (Clear Logcat), `Ctrl+1`–`Ctrl+8` (quick tab switching including **Help**), `Ctrl+Tab` (cycle tabs).
   - Live equivalent CLI command bar at the bottom and persistent settings saved to `%APPDATA%\rakit\config.cfg` (Windows) or `~/.config/rakit/config.cfg` (macOS/Linux).
 
 ### CLI Commands

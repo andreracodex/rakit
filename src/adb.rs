@@ -1095,16 +1095,43 @@ pub fn parse_ls_la(output: &str) -> Vec<RemoteFileEntry> {
     dirs
 }
 
+pub fn parse_run_as_path(raw: &str) -> Option<(&str, &str)> {
+    let rest = raw.trim().strip_prefix("run-as:")?;
+    if let Some((pkg, sub)) = rest.split_once(':') {
+        let pkg = pkg.trim();
+        let sub = sub.trim();
+        if pkg.is_empty() {
+            return None;
+        }
+        Some((pkg, if sub.is_empty() { "." } else { sub }))
+    } else {
+        let pkg = rest.trim();
+        if pkg.is_empty() {
+            None
+        } else {
+            Some((pkg, "."))
+        }
+    }
+}
+
 pub fn list_remote_files(
     adb: &Path,
     serial: &str,
     remote_dir: &str,
 ) -> Result<Vec<RemoteFileEntry>, RakitError> {
-    let out = run_capture(
-        adb,
-        &["-s", serial, "shell", "ls", "-la", remote_dir],
-        &format!("membaca direktori {}", remote_dir),
-    )?;
+    let out = if let Some((pkg, sub)) = parse_run_as_path(remote_dir) {
+        run_capture(
+            adb,
+            &["-s", serial, "shell", "run-as", pkg, "ls", "-la", sub],
+            &format!("membaca direktori app {} ({})", pkg, sub),
+        )?
+    } else {
+        run_capture(
+            adb,
+            &["-s", serial, "shell", "ls", "-la", remote_dir],
+            &format!("membaca direktori {}", remote_dir),
+        )?
+    };
     Ok(parse_ls_la(&out))
 }
 
@@ -1129,6 +1156,25 @@ pub fn pull_file(
     remote_path: &str,
     local_dest: &Path,
 ) -> Result<(), RakitError> {
+    if let Some((pkg, sub)) = parse_run_as_path(remote_path) {
+        let out = new_cmd(adb)
+            .args(["-s", serial, "exec-out", "run-as", pkg, "cat", sub])
+            .output()
+            .map_err(|e| RakitError::AdbExec("adb exec-out run-as cat".to_string(), e))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(RakitError::AdbCommandFailed {
+                context: format!("mengunduh {} ({})", sub, pkg),
+                detail: stderr,
+            });
+        }
+        std::fs::write(local_dest, &out.stdout).map_err(|e| RakitError::AdbCommandFailed {
+            context: format!("menyimpan {}", local_dest.display()),
+            detail: e.to_string(),
+        })?;
+        return Ok(());
+    }
+
     let dest_str = local_dest.to_string_lossy().to_string();
     run_capture(
         adb,
@@ -1144,6 +1190,16 @@ pub fn remove_remote_path(
     remote_path: &str,
     is_dir: bool,
 ) -> Result<(), RakitError> {
+    if let Some((pkg, sub)) = parse_run_as_path(remote_path) {
+        let flag = if is_dir { "-rf" } else { "-f" };
+        run_capture(
+            adb,
+            &["-s", serial, "shell", "run-as", pkg, "rm", flag, sub],
+            &format!("menghapus {} ({})", sub, pkg),
+        )?;
+        return Ok(());
+    }
+
     let mut args = vec!["-s", serial, "shell", "rm"];
     if is_dir {
         args.push("-rf");
@@ -1767,6 +1823,78 @@ pub fn scan_wireless_devices(
     Ok(results)
 }
 
+pub fn find_emulator(adb: Option<&Path>) -> Option<PathBuf> {
+    let exe = if cfg!(windows) {
+        "emulator.exe"
+    } else {
+        "emulator"
+    };
+
+    if let Some(adb_path) = adb {
+        if let Some(sdk) = adb_path.parent().and_then(|p| p.parent()) {
+            let cand = sdk.join("emulator").join(exe);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    for var in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
+        if let Some(v) = env::var_os(var) {
+            let cand = PathBuf::from(v).join("emulator").join(exe);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    if let Some(path_var) = env::var_os("PATH") {
+        for dir in env::split_paths(&path_var) {
+            let cand = dir.join(exe);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+pub fn parse_avds_output(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("INFO") && !l.starts_with("WARNING"))
+        .map(str::to_string)
+        .collect()
+}
+
+pub fn list_avds(emulator: &Path) -> Result<Vec<String>, RakitError> {
+    let out = new_cmd(emulator)
+        .args(["-list-avds"])
+        .output()
+        .map_err(|e| RakitError::AdbExec("emulator -list-avds".to_string(), e))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(RakitError::AdbCommandFailed {
+            context: "membaca daftar AVD".to_string(),
+            detail: stderr,
+        });
+    }
+    Ok(parse_avds_output(&String::from_utf8_lossy(&out.stdout)))
+}
+
+pub fn start_avd(emulator: &Path, avd_name: &str, cold_boot: bool) -> Result<(), RakitError> {
+    let mut cmd = new_cmd(emulator);
+    cmd.args(["-avd", avd_name]);
+    if cold_boot {
+        cmd.arg("-no-snapshot-load");
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd.spawn()
+        .map_err(|e| RakitError::AdbExec(format!("emulator -avd {}", avd_name), e))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -2033,5 +2161,27 @@ adb-R58M123-xyz\t_adb-tls-pairing._tcp.\t192.168.18.6:37123
                 kind: super::MdnsServiceKind::Connect,
             }]
         );
+    }
+
+    #[test]
+    fn parses_avds_list_output() {
+        let raw = "INFO    | Storing crashdata in: ...\nPixel_8_API_35\nMedium_Phone_API_34\n\n";
+        assert_eq!(
+            super::parse_avds_output(raw),
+            vec!["Pixel_8_API_35".to_string(), "Medium_Phone_API_34".to_string()]
+        );
+    }
+
+    #[test]
+    fn parses_run_as_paths() {
+        assert_eq!(
+            super::parse_run_as_path("run-as:com.example.app:shared_prefs"),
+            Some(("com.example.app", "shared_prefs"))
+        );
+        assert_eq!(
+            super::parse_run_as_path("run-as:com.example.app"),
+            Some(("com.example.app", "."))
+        );
+        assert_eq!(super::parse_run_as_path("/sdcard/Download"), None);
     }
 }
